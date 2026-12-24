@@ -1,0 +1,31 @@
+name: Public Windows CPU runtime qualification
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Native target (ARM64 only after x64 qualification)
+        required: true
+        default: x64
+        type: choice
+        options:
+          - x64
+          - arm64
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ${{ inputs.architecture == 'x64' && 'windows-2025' || 'windows-11-arm' }}
+    timeout-minutes: 45
+    if: github.event.repository.visibility == 'public'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Stage verified public inputs and test
+        shell: pwsh
+        env:
+          PROBE_ARCH: ${{ inputs.architecture }}
+        run: ./stage-and-test.ps1
