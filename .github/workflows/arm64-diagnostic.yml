@@ -1,0 +1,99 @@
+name: ARM64 dependency diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - name: Inspect pinned Python package without executing its files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $ProgressPreference = 'SilentlyContinue'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'ARM64') { throw 'Unexpected runner' }
+          $dir = Join-Path $env:RUNNER_TEMP ('arm64-inspect-' + [guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $dir
+          try {
+            $archive = Join-Path $dir 'python.zip'
+            & curl.exe --fail --location --silent --show-error --connect-timeout 30 --max-time 180 --proto '=https' --proto-redir '=https' --output $archive 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-arm64.zip'
+            if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+            $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne 'e3468b4af2bec7dd6390a271f347213b1a18658b0bf33a9d2b73554a2fba536e') { throw 'Pinned archive hash mismatch' }
+            Write-Host "ARCHIVE_SHA256_OK $hash"
+            $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+            $files = [Collections.Generic.List[string]]::new()
+            $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $sum = [int64]0
+            try {
+              foreach ($entry in $zip.Entries) {
+                $sum += $entry.Length
+                if ($sum -gt 128MB) { throw 'Archive expansion exceeds limit' }
+                if ($entry.FullName -notmatch '\.(exe|dll|pyd)$') { continue }
+                if ($entry.FullName -notmatch '^[A-Za-z0-9_.-]+\.(exe|dll|pyd)$' -or !$seen.Add($entry.FullName)) { throw 'Unexpected or duplicate native image path' }
+                $path = Join-Path $dir $entry.FullName
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$path,$false)
+                $files.Add($path)
+                $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+                try {
+                  if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid MZ' }
+                  $reader.BaseStream.Position = 0x3c
+                  $off = $reader.ReadUInt32()
+                  if ($off -gt $reader.BaseStream.Length - 24) { throw 'Invalid PE offset' }
+                  $reader.BaseStream.Position = $off
+                  if ($reader.ReadUInt32() -ne 0x4550) { throw 'Invalid PE signature' }
+                  $machine = '0x{0:x4}' -f $reader.ReadUInt16()
+                } finally { $reader.Dispose() }
+                $sig = Get-AuthenticodeSignature -LiteralPath $path
+                $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+                [ordered]@{file=$entry.Name;machine=$machine;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash;signature=$sig.Status.ToString();signer=$signer;version=(Get-Item -LiteralPath $path).VersionInfo.FileVersion} | ConvertTo-Json -Compress | Write-Host
+              }
+            } finally { $zip.Dispose() }
+            if (!$seen.Contains('python.exe') -or !$seen.Contains('python314.dll') -or !$seen.Contains('vcruntime140_1.dll')) { throw 'Expected diagnostic targets absent' }
+            # Optional read-only Microsoft linker metadata corroboration.
+            # Execute only installed tools authenticated in place, never ZIP payload.
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            $dump = $null
+            if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+              $vsSig = Get-AuthenticodeSignature -LiteralPath $vswhere
+              if ($vsSig.Status -eq 'Valid' -and $vsSig.SignerCertificate -and $vsSig.SignerCertificate.Subject -match 'Microsoft Corporation') {
+                $install = (& $vswhere -latest -products '*' -property installationPath | Select-Object -First 1)
+                if ($LASTEXITCODE -eq 0 -and $install) {
+                  $msvc = Join-Path $install 'VC/Tools/MSVC'
+                  if (Test-Path -LiteralPath $msvc -PathType Container) {
+                    foreach ($ver in (Get-ChildItem -LiteralPath $msvc -Directory | Sort-Object Name -Descending)) {
+                      foreach ($rel in 'bin/Hostarm64/arm64/dumpbin.exe','bin/Hostx64/arm64/dumpbin.exe','bin/Hostx64/x64/dumpbin.exe') {
+                        $candidate = Join-Path $ver.FullName $rel
+                        if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+                        $sig = Get-AuthenticodeSignature -LiteralPath $candidate
+                        if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match 'Microsoft Corporation') { $dump = $candidate; break }
+                      }
+                      if ($dump) { break }
+                    }
+                  }
+                }
+              }
+            }
+            if ($dump) {
+              foreach ($p in $files) {
+                Write-Host "DEPENDENTS $([IO.Path]::GetFileName($p))"
+                & $dump /nologo /dependents $p
+                if ($LASTEXITCODE -ne 0) { Write-Warning 'Dependency inspection failed for this image' }
+              }
+              foreach ($name in 'vcruntime140_1.dll','vcruntime140.dll','python.exe','python314.dll') {
+                $p = Join-Path $dir $name
+                if (!(Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+                Write-Host "HEADERS_LOADCONFIG $name"
+                & $dump /nologo /headers /loadconfig $p
+                if ($LASTEXITCODE -ne 0) { Write-Warning 'Header inspection failed for this image' }
+              }
+            } else { Write-Warning 'No publisher-verified installed dumpbin; raw PE machine and signature evidence only' }
+            Write-Host 'DIAGNOSTIC_ONLY: none of the downloaded binaries were executed or admitted; no model inference attempted.'
+          } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
