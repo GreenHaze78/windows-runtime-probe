@@ -62,6 +62,8 @@ def inventory(root,arch,system):
             r['location']=folder.name
             r['imports_resolved']={}
             for name in sorted(set(r['imports']+r['delay_imports'])):
+                if arch=='arm64' and name=='vcruntime140_1.dll':
+                    raise ValueError(f'ARM64 image imports quarantined hybrid companion: {f.name}')
                 if name.startswith(('api-ms-win-','ext-ms-win-')):
                     r['imports_resolved'][name]='Windows API set (mapping not proven)'
                 elif (folder/name).is_file(): r['imports_resolved'][name]=folder.name

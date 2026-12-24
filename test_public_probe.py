@@ -1,6 +1,7 @@
 import json, struct, tempfile, unittest
 from pathlib import Path
 from vc_stage import plan
+from inspect_pe import inventory
 from qualify_results import evaluate
 
 def pe(path,machine,imports):
@@ -50,6 +51,28 @@ class Plan(unittest.TestCase):
             pe(r/'python/python.exe',0x8664,['vcruntime140.dll'])
             pe(r/'python/vcruntime140.dll',0x8664,[])
             self.assertEqual(plan(r,'x64',None)['mode'],'already_app_local')
+
+class HybridQuarantine(unittest.TestCase):
+    def test_arm64_quarantine_not_admitted_and_import_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r=Path(tmp)
+            (r/'runtime').mkdir()
+            (r/'system').mkdir()
+            pe(r/'python/python.exe',0xaa64,[])
+            pe(r/'vcruntime140_1.dll.quarantined',0x8664,[])
+            inventory(r,'arm64',r/'system')
+            pe(r/'runtime/onnxruntime.dll',0xaa64,['vcruntime140_1.dll'])
+            pe(r/'system/vcruntime140_1.dll',0xaa64,[])
+            with self.assertRaisesRegex(ValueError,'quarantined hybrid'):
+                inventory(r,'arm64',r/'system')
+    def test_x64_import_still_admitted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r=Path(tmp)
+            (r/'runtime').mkdir()
+            (r/'system').mkdir()
+            pe(r/'python/python.exe',0x8664,['vcruntime140_1.dll'])
+            pe(r/'python/vcruntime140_1.dll',0x8664,[])
+            inventory(r,'x64',r/'system')
 
 class Results(unittest.TestCase):
     def test_pass_wrong_and_missing_shutdown(self):

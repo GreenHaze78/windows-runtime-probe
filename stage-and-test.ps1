@@ -41,7 +41,7 @@ function Verify-PE([string]$Path) {
         if($r.ReadUInt32() -ne 0x4550){throw 'Not PE'}
         $actual=$r.ReadUInt16()
         $expected=if($arch -eq 'x64'){0x8664}else{0xaa64}
-        if($actual -ne $expected){throw "Wrong PE architecture: $([IO.Path]::GetFileName($Path))"}
+        if($actual -ne $expected){throw ("Wrong PE architecture: {0} (actual 0x{1:x4}, expected 0x{2:x4})" -f [IO.Path]::GetFileName($Path),$actual,$expected)}
     } finally {$r.Dispose();$f.Dispose()}
 }
 function Unzip-Checked([string]$Archive,[string]$Destination,[string]$Prefix,[int64]$Limit) {
@@ -81,6 +81,21 @@ try {
     Fetch "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-$tag.zip" $pythonZip
     Verify-Hash $pythonZip $pythonHash
     Unzip-Checked $pythonZip $py '' 128MB
+    # The pinned ARM64 CPython 3.14.11 archive includes one specific signed
+    # x64-header ARM64X support DLL. Diagnostic run 51684431073 independently
+    # identified its hybrid metadata and found no Python image dependent on it.
+    # Keep the original archive unchanged, but quarantine this exact member
+    # outside the Python/runtime load directories. No mixed-architecture
+    # exception is granted to Verify-PE or to the dependency inventory.
+    if ($arch -eq 'arm64') {
+        $hybrid = Join-Path $py 'vcruntime140_1.dll'
+        Verify-Hash $hybrid '60c70e34e2e156f8bd214b92c2125c252e17d86ac8a25799ea1a4ecabde1d97c'
+        Verify-Publisher $hybrid 'Microsoft Corporation'
+        $quarantined = Join-Path $stage 'vcruntime140_1.dll.quarantined'
+        Move-Item -LiteralPath $hybrid -Destination $quarantined
+        if ((Test-Path -LiteralPath $hybrid) -or !(Test-Path -LiteralPath $quarantined -PathType Leaf)) {throw 'Hybrid DLL quarantine failed'}
+        Write-Host 'Pinned ARM64X companion quarantined (not admitted to runtime)'
+    }
     foreach($f in Get-ChildItem -LiteralPath $py -File | Where-Object {$_.Extension -in '.exe','.dll','.pyd'}) { Verify-PE $f.FullName }
     $exe=Join-Path $py 'python.exe'
     Verify-Publisher $exe 'Python Software Foundation'
@@ -124,6 +139,9 @@ try {
     $planJson = & $exe -I -B (Join-Path $py 'vc_stage.py') $stage $arch $redist
     if ($LASTEXITCODE -ne 0) {throw 'VC dependency planning failed'}
     $plan = $planJson | ConvertFrom-Json
+    if ($arch -eq 'arm64' -and @($plan.required) -contains 'vcruntime140_1.dll') {
+        throw 'ARM64 active image imports quarantined hybrid companion; stop for native dependency qualification'
+    }
     Write-Host "VC deployment plan: $($plan.mode); version=$($plan.version)"
     foreach ($src in $plan.files) {
         $name=[IO.Path]::GetFileName($src)
