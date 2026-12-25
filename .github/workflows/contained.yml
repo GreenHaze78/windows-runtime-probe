@@ -1,7 +1,7 @@
-name: Public x64 contained split model qualification
+name: Public x64 full interpreter and canonical custody qualification
 on:
   push:
-    branches: [public-contained-split-qualification]
+    branches: [public-contained-full-custody-qualification]
 permissions:
   contents: read
 concurrency:
