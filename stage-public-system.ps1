@@ -108,69 +108,24 @@ try {
     Verify-Publisher $dbg 'Python Software Foundation'
     Move-Item -LiteralPath $dbg -Destination (Join-Path $stage '_remote_debugging.pyd.quarantined')
     Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
-    $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    Verify-Publisher $vswhere 'Microsoft Corporation'
-    $install=(& $vswhere -latest -products '*' -property installationPath | Select-Object -First 1)
-    if($LASTEXITCODE -ne 0 -or -not $install){throw 'No verified preinstalled redist'}
-    $redist=Join-Path $install "VC/Redist/MSVC/14.52.37025/$arch"
-    $vcPins=if($arch -eq 'x64'){ @{
-      'msvcp140.dll'='59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685'
-      'msvcp140_1.dll'='1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9'
-      'msvcp140_atomic_wait.dll'='8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd'
-    }}else{@{
-      'msvcp140.dll'='a7e89c59986607f06e0e2089da757b928ab98374f6fa7e67126a1d54e0ed5d91'
-      'msvcp140_1.dll'='8a57e9e55018aa5252448409ea99ae04c6f3d52a4dae9afa36673a218b4a6976'
-      'msvcp140_atomic_wait.dll'='6b808d89a4a5db1e5ecfdb8300a659f96f14a51b1a897f5534378147f8dfa2e0'
-    }}
-    foreach($name in $vcPins.Keys){
-       $f=@(Get-ChildItem -LiteralPath $redist -Recurse -File -Filter $name | Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -eq $vcPins[$name] })
-       if($f.Count -ne 1){throw "No unique exact licensed redist $name"}
-       Verify-PE $f[0].FullName;Verify-Publisher $f[0].FullName 'Microsoft Corporation';Verify-Hash $f[0].FullName $vcPins[$name]
-       Copy-Item -LiteralPath $f[0].FullName -Destination (Join-Path $bin $name)
-       Verify-Hash (Join-Path $bin $name) $vcPins[$name]
-    }
-    & (Join-Path $PSScriptRoot "build-pydantic-core.ps1") -Python $exe -Root $stage -Arch $arch
-    if(!(Test-Path -LiteralPath (Join-Path $stage "rebuilt-core.pyd"))){throw "Exact rebuilt source library absent"}
-    $pinAll=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'public-pins.json') -Raw|ConvertFrom-Json -AsHashtable
-    $pins=$pinAll[$arch]
-    if($pins.Count -ne 48){throw 'Exact public package scope differs'}
-    [long]$total=0
-    foreach($name in $pins.Keys){
-       $r=$pins[$name]
-       if($name -eq 'pydantic-core'){continue}
-       $uri=[uri]$r.url
-       if($uri.Scheme -ne 'https' -or $uri.Host -notin ('files.pythonhosted.org','github.com','conda.anaconda.org')){throw 'Unexpected public publisher'}
-       $total+=[long]$r.size
-       $max=if($arch -eq 'x64'){56993811}else{49522043}
-       if($total -gt $max){throw 'Public package size ceiling'}
-       $target=Join-Path $archives $r.filename
-       if(Test-Path -LiteralPath $target){throw 'Duplicate archive'}
-       Fetch $r.url $target
-       if((Get-Item -LiteralPath $target).Length -ne $r.size){throw 'Exact public archive length mismatch'}
-       Verify-Hash $target $r.sha256
-    }
-    $max-= [long]$pins['pydantic-core'].size
-    if($total -ne $max){throw 'Exact remaining 47 prequalified archive scope differs'}
-    $code=Join-Path $stage 'code';New-Item -ItemType Directory -Path $code | Out-Null
-    foreach($name in 'contained_probe.py','public_nlp_demo.py','stage_public_nlp.py','inspect_pe.py','public-pins.json'){
-       Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $code $name)
-    }
-    $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory*1024
-    if($free -lt 8GB){throw 'Resource floor before public stage'}
-    $stageResult=& $exe -I -S -B (Join-Path $code 'stage_public_nlp.py') $arch $archives (Join-Path $stage 'nlp') (Join-Path $code 'nlp-manifest.json')
-    if($LASTEXITCODE -ne 0){throw 'Exact static public stage failed'}
-    $result=($stageResult -join [Environment]::NewLine)|ConvertFrom-Json
-    if($result.files -lt 4200 -or $result.files -gt 5000 -or $result.bytes -lt 160MB -or $result.bytes -gt 256MB){throw 'Unexpected exact staged public file inventory'}
-    Verify-Hash (Join-Path $code 'nlp-manifest.json') $result.manifest_sha256
-    $auditRaw = Get-Content -LiteralPath (Join-Path $stage 'native-import-audit.json') -Raw
-    $audit = $auditRaw | ConvertFrom-Json
-    if ($audit.all_resolved -ne $true -or $audit.images -lt 80 -or $audit.images -gt 200) { throw 'Native dependency closure not qualified' }
-    Write-Host "PUBLIC_NATIVE_IMPORT_INVENTORY $auditRaw"
 
-    $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory*1024
-    if($free -lt 8GB){throw 'Resource floor before confined child'}
-    & $exe -I -S -B (Join-Path $PSScriptRoot 'outer_job.py') $stage $result.manifest_sha256
-    if($LASTEXITCODE -ne 0){throw 'Confined public NLP qualification failed'}
+    # No new package or model downloads. Only exact existing public CPython.
+    $script=Join-Path $PWD 'public_system_proof.py'
+    $rule='PublicSystemProof-'+[guid]::NewGuid().ToString('N')
+    $baseline=[Net.Sockets.TcpClient]::new()
+    try {
+       $task=$baseline.ConnectAsync('1.1.1.1',443)
+       if(!$task.Wait(5000) -or !$baseline.Connected){throw 'Public TCP baseline unavailable'}
+    } finally {$baseline.Dispose()}
+    New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
+    $actual=Get-NetFirewallRule -Name $rule; $filter=$actual | Get-NetFirewallApplicationFilter
+    if($actual.Enabled -ne 'True' -or $actual.Action -ne 'Block' -or $actual.Direction -ne 'Outbound' -or $filter.Program -ne $exe){throw 'Process-specific outbound block readback failed'}
+    $networkCode='import socket,sys; s=socket.socket(); s.settimeout(5); r=s.connect_ex(("1.1.1.1",443)); s.close(); print("PUBLIC_NETWORK_PROBE",r,flush=True); sys.exit(0 if r==10013 else 1)'
+    & $exe -I -S -B -c $networkCode
+    if($LASTEXITCODE -ne 0){throw 'Exact process outbound denial unverified'}
+    & $exe -I -S -B $script
+    if($LASTEXITCODE -ne 0){throw 'Native system image proof refused mandatory checks'}
 } finally {
-    Remove-Item -LiteralPath $stage -Recurse -Force
+    if($rule){Remove-NetFirewallRule -Name $rule -ErrorAction Stop}
+    if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage -Recurse -Force}
 }

@@ -1,0 +1,55 @@
+name: Public native Windows system image proof
+on:
+  push:
+    branches: [public-system-module-qualification]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Read-only exact public system verification
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=@{
+            'public_system_proof.py'='c69c3a0bf8d25be3838547633860ada8c9eb7cd8f3440a1335bb6a219bea3d0d'
+            'stage-public-system.ps1'='c2596aa796c185e3dcdd3bac06a8219f26618fe6faa14577a74cf871122e3a4d'
+          }
+          foreach($n in $pins.Keys){
+            if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public harness digest mismatch'}
+          }
+          & ./stage-public-system.ps1
+  arm64:
+    if: always() && github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Read-only exact public system verification
+        shell: pwsh
+        env:
+          PROBE_ARCH: arm64
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=@{
+            'public_system_proof.py'='c69c3a0bf8d25be3838547633860ada8c9eb7cd8f3440a1335bb6a219bea3d0d'
+            'stage-public-system.ps1'='c2596aa796c185e3dcdd3bac06a8219f26618fe6faa14577a74cf871122e3a4d'
+          }
+          foreach($n in $pins.Keys){
+            if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public harness digest mismatch'}
+          }
+          & ./stage-public-system.ps1
