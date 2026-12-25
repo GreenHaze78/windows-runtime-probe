@@ -109,23 +109,11 @@ try {
     Move-Item -LiteralPath $dbg -Destination (Join-Path $stage '_remote_debugging.pyd.quarantined')
     Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
 
-    # No new package or model downloads. Only exact existing public CPython.
-    $script=Join-Path $PWD 'public_system_proof.py'
-    $rule='PublicSystemProof-'+[guid]::NewGuid().ToString('N')
-    $baseline=[Net.Sockets.TcpClient]::new()
-    try {
-       $task=$baseline.ConnectAsync('1.1.1.1',443)
-       if(!$task.Wait(5000) -or !$baseline.Connected){throw 'Public TCP baseline unavailable'}
-    } finally {$baseline.Dispose()}
-    New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
-    $actual=Get-NetFirewallRule -Name $rule; $filter=$actual | Get-NetFirewallApplicationFilter
-    if($actual.Enabled -ne 'True' -or $actual.Action -ne 'Block' -or $actual.Direction -ne 'Outbound' -or $filter.Program -ne $exe){throw 'Process-specific outbound block readback failed'}
-    $networkCode='import socket,sys; s=socket.socket(); s.settimeout(5); r=s.connect_ex(("1.1.1.1",443)); s.close(); print("PUBLIC_NETWORK_PROBE",r,flush=True); sys.exit(0 if r==10013 else 1)'
-    & $exe -I -S -B -c $networkCode
-    if($LASTEXITCODE -ne 0){throw 'Exact process outbound denial unverified'}
-    & $exe -I -S -B $script
-    if($LASTEXITCODE -ne 0){throw 'Native system image proof refused mandatory checks'}
+    $code=Join-Path $stage 'code'
+    New-Item -ItemType Directory -Path $code | Out-Null
+    foreach($n in 'contained_probe.py','public_system_proof.py'){Copy-Item -LiteralPath (Join-Path $PWD $n) -Destination $code}
+    & $exe -I -S -B (Join-Path $code 'contained_probe.py') $stage
+    if($LASTEXITCODE -ne 0){throw 'Actual zero-capability loaded system image proof refused'}
 } finally {
-    if($rule){Remove-NetFirewallRule -Name $rule -ErrorAction Stop}
     if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage -Recurse -Force}
 }

@@ -141,11 +141,12 @@ class Verifier:
             try:
                 if cat:checked(self.t.CryptCATAdminReleaseCatalogContext(admin,cat,0),'Release catalog')
             finally:checked(self.t.CryptCATAdminReleaseContext(admin,0),'Release catalog admin')
-    def verify(self,name):
-        if name not in SYSTEM_NAMES:raise PermissionError('System component outside exact generic scope')
+    def verify(self,name,*,loaded_scope=None,expected_identity=None):
+        if name not in (SYSTEM_NAMES if loaded_scope is None else loaded_scope) or not name.endswith('.dll') or PureWindowsPath(name).name!=name:raise PermissionError('System component outside exact generic scope')
         path=str(self.root/name);h=self.open(path)
         try:
             canonical=PureWindowsPath(self.canonical(h));iden=self.identity(h)
+            if expected_identity is not None and iden!=expected_identity:raise PermissionError("Actual loaded system identity differs")
             if canonical.parent!=self.canon or canonical.name.casefold()!=name:raise PermissionError('System path did not resolve as expected')
             if not self.s.SfcIsFileProtected(None,path):return {'name':name,'links':iden[4],'protected':False,'approved':False}
             sz=(iden[5]<<32)|iden[6];digest=self.digest(h,sz)
@@ -162,6 +163,58 @@ class Verifier:
                     'embeddedStatus':hex(embedded),'catalogStatus':None if catalog is None else hex(catalog),
                     'microsoftRoot':ms,'approved':bool(ms and (embedded==0 or catalog==0))}
         finally:checked(self.k.CloseHandle(h),'Close image')
+def loaded_modules(v,app_root):
+    k=v.k
+    bind(k,'K32EnumProcessModulesEx',I,P,C.POINTER(P),D,C.POINTER(D),D)
+    bind(k,'GetModuleFileNameW',D,P,W,D)
+    handles=(P*384)();used=D()
+    checked(k.K32EnumProcessModulesEx(k.GetCurrentProcess(),handles,C.sizeof(handles),C.byref(used),3),'Loaded module inventory')
+    if not 0<used.value<=C.sizeof(handles) or used.value%C.sizeof(P):raise PermissionError('Loaded image extent')
+    observed={}
+    for i in range(used.value//C.sizeof(P)):
+        h=handles[i];buf=C.create_unicode_buffer(1024);n=k.GetModuleFileNameW(h,buf,len(buf))
+        if not h or not 0<n<len(buf):raise PermissionError('Loaded module path unavailable')
+        pp=PureWindowsPath(buf.value)
+        if pp.parent==v.root:
+            if pp.suffix.casefold()!='.dll':raise PermissionError('Unexpected system file extension')
+            file=v.open(str(pp))
+            try:
+                canon=PureWindowsPath(v.canonical(file));ident=v.identity(file)
+                if canon.parent!=v.canon or canon.name.casefold()!=pp.name.casefold():raise PermissionError('Actual loaded system alias mismatch')
+            finally:checked(k.CloseHandle(file),'Close loaded system image')
+            observed[h]=(str(pp),ident)
+        elif pp.parent==PureWindowsPath(app_root):
+            # Remaining exact staged Python members are independently verified
+            # by the generic parent-child runtime receipt checker.
+            observed[h]=(str(pp),None)
+        else:raise PermissionError('Unexpected loaded image outside system or staged Python')
+    return observed
+def qualify_loaded(v,app_root,emit):
+    # Additional OS providers loaded by the verifier itself must be covered.
+    # Iterate until the exact live image set is stable; fail on churn.
+    done={};old={}
+    for attempt in range(4):
+        rows=loaded_modules(v,app_root)
+        if any(h in rows and rows[h]!=value for h,value in old.items()):raise PermissionError('Loaded image identity changed')
+        names={PureWindowsPath(path).name.casefold() for path,identity in rows.values() if identity is not None}
+        for h,(path,identity) in rows.items():
+            if identity is None or h in done:continue
+            n=PureWindowsPath(path).name.casefold()
+            proof=v.verify(n,loaded_scope=names,expected_identity=identity)
+            emit('PUBLIC_ACTUAL_LOADED_SYSTEM '+json.dumps(proof))
+            if not proof['approved']:raise PermissionError('Loaded system image proof refused: '+n)
+            current=v.open(path)
+            try:
+                if v.identity(current)!=identity or PureWindowsPath(v.canonical(current)).parent!=v.canon:
+                    raise PermissionError('Actual system image identity differs after signature verification')
+            finally:checked(v.k.CloseHandle(current),'Close verified loaded image')
+            done[h]=proof
+        after=loaded_modules(v,app_root)
+        if rows==after:
+            return {'system_images':sum(r[1] is not None for r in rows.values()),'local_python_images':sum(r[1] is None for r in rows.values()),
+                    'all_system_images_approved':True,'stable_passes':attempt+1}
+        old=rows
+    raise PermissionError('System image inventory remained unstable')
 def main():
     v=Verifier();print('PUBLIC_NATIVE_ARCH',v.architecture(),flush=True)
     rows=[]

@@ -1,7 +1,7 @@
-name: Public native Windows system image proof
+name: Public actual AppContainer system module closure
 on:
   push:
-    branches: [public-system-module-qualification]
+    branches: [public-system-contained-qualification]
 permissions:
   contents: read
 concurrency:
@@ -23,8 +23,9 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
-            'public_system_proof.py'='c69c3a0bf8d25be3838547633860ada8c9eb7cd8f3440a1335bb6a219bea3d0d'
-            'stage-public-system.ps1'='c2596aa796c185e3dcdd3bac06a8219f26618fe6faa14577a74cf871122e3a4d'
+            'contained_probe.py'='23d6a97d1769db9529ab5f7ede61a1416509f440a99d76abb4f0ad7d9a17e501'
+            'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
+            'stage-public-system.ps1'='ec52641487f662df0e8ef16ff0297249259aca46f272f8cc68eec1196d55c38a'
           }
           foreach($n in $pins.Keys){
             if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public harness digest mismatch'}
@@ -46,8 +47,9 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
-            'public_system_proof.py'='c69c3a0bf8d25be3838547633860ada8c9eb7cd8f3440a1335bb6a219bea3d0d'
-            'stage-public-system.ps1'='c2596aa796c185e3dcdd3bac06a8219f26618fe6faa14577a74cf871122e3a4d'
+            'contained_probe.py'='23d6a97d1769db9529ab5f7ede61a1416509f440a99d76abb4f0ad7d9a17e501'
+            'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
+            'stage-public-system.ps1'='ec52641487f662df0e8ef16ff0297249259aca46f272f8cc68eec1196d55c38a'
           }
           foreach($n in $pins.Keys){
             if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public harness digest mismatch'}
