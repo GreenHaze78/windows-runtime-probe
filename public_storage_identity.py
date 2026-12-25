@@ -77,10 +77,75 @@ def exercise(root):
             'changed_directory_identity_detected':True,'ancestor_depth':len(ancestors),
             'filesystem_physical_usb_verified':False,'acl_changes':False,'private_material':False}
 
+def exercise_delete_denial(root):
+    # Public synthetic storage compatibility. Pin directory and file names
+    # against delete/rename while allowing ordinary SQLite reads and writes.
+    k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+    D=C.c_uint32;H=C.c_void_p
+    create=k.CreateFileW;create.argtypes=[C.c_wchar_p,D,D,H,D,D,H];create.restype=H
+    close=k.CloseHandle;close.argtypes=[H];close.restype=C.c_int
+    invalid=C.c_void_p(-1).value
+    folder=root/'custody';folder.mkdir()
+    child=folder/'profile';child.mkdir()
+    database=child/'state.sqlite'
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute('CREATE TABLE records (value TEXT NOT NULL)')
+        db.execute('INSERT INTO records VALUES (?)',('initial',))
+    identity=ident(database.lstat(),'file')
+    handles=[]
+    def pin(path,directory):
+        attrs=0x00200000|(0x02000000 if directory else 0)
+        # FILE_READ_ATTRIBUTES; SHARE_READ | SHARE_WRITE, no SHARE_DELETE.
+        h=create(str(path),0x80,3,None,3,attrs,None)
+        if h in (None,invalid):raise C.WinError(C.get_last_error())
+        handles.append(h)
+    def denied(action,label):
+        try:action()
+        except OSError as e:
+            if e.winerror not in (5,32):raise
+            return e.winerror
+        raise RuntimeError('Unexpectedly allowed '+label)
+    try:
+        pin(folder,True);pin(child,True);pin(database,False)
+        # Exact live read/write connection, transaction, close, and restart.
+        # Do not hold the data file open for writing, only read its identity.
+        uri=database.as_uri()+'?mode=rw'
+        for value in ('one','two'):
+            with closing(sqlite3.connect(uri,uri=True)) as db,db:
+                db.execute('INSERT INTO records VALUES (?)',(value,))
+        with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
+            assert db.execute('SELECT value FROM records ORDER BY rowid').fetchall()==[('initial',),('one',),('two',)]
+            assert db.execute('PRAGMA quick_check').fetchone()==('ok',)
+        assert ident(database.lstat(),'file')==identity
+        other=child/'other.sqlite';other.write_bytes(b'ordinary public fixture')
+        blocked={
+            'database_rename':denied(lambda:database.rename(child/'renamed.sqlite'),'database rename'),
+            'database_delete':denied(database.unlink,'database delete'),
+            'database_replace':denied(lambda:other.replace(database),'database replacement'),
+            'profile_rename':denied(lambda:child.rename(folder/'renamed-profile'),'profile rename'),
+            'ancestor_rename':denied(lambda:folder.rename(root/'renamed-custody'),'ancestor rename')
+        }
+        assert database.exists() and other.exists() and ident(database.lstat(),'file')==identity
+    finally:
+        failures=[]
+        for handle in reversed(handles):
+            if not close(handle):failures.append(C.get_last_error())
+        if failures:raise RuntimeError('Handle release failed '+str(failures))
+    # Confirm ordinary operations work after release, not a policy failure.
+    renamed_database=child/'released.sqlite';database.rename(renamed_database)
+    assert ident(renamed_database.lstat(),'file')==identity
+    renamed_child=folder/'released-profile';child.rename(renamed_child)
+    renamed_folder=root/'released-custody';folder.rename(renamed_folder)
+    assert (renamed_folder/'released-profile'/'released.sqlite').is_file()
+    return {'share_read_write_no_delete':True,'ordinary_sqlite_writes_and_restart':True,
+            'rename_delete_replace_denial':blocked,'all_handles_closed':True,
+            'rename_after_release':True,'private_material':False,'acl_changes':False}
+
 if __name__=='__main__':
     lane=native_architecture()
     if lane!=os.environ.get('PROBE_ARCH'):raise RuntimeError('Actual native architecture mismatch')
     with TemporaryDirectory(dir=Path(sys.argv[1]),prefix='public-storage-') as temp:
         result=exercise(temp)
+        result['live_storage_custody']=exercise_delete_denial(Path(temp))
         print('PUBLIC_STORAGE_PRE_CLEANUP '+json.dumps(result),flush=True)
     print('PUBLIC_STORAGE_COMPATIBILITY '+json.dumps(result|{'native_lane':lane,'cleanup':not Path(temp).exists(),'python':sys.version.split()[0],'sqlite':sqlite3.sqlite_version}),flush=True)
