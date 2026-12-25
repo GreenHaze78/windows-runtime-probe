@@ -429,7 +429,7 @@ def parent(root):
         child_policy=D(1)
         require(update(attrs,0,0x0002000e,C.byref(child_policy),C.sizeof(child_policy),None,None),'No child-process attribute')
         job=require(bind(k,'CreateJobObjectW',P,P,W)(None,None),'create private job');stack.callback(close,job)
-        limits=EXT_LIMIT();limits.basic.flags=0x2000|0x8|0x200;limits.basic.active_limit=1;limits.jobmem=10*1024**3
+        limits=EXT_LIMIT();limits.basic.flags=0x2000|0x8|0x100;limits.basic.active_limit=1;limits.processmem=6*1024**3
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=err;si.attributes=C.cast(attrs,P)
         nonce=uuid.uuid4().hex
@@ -451,7 +451,8 @@ def parent(root):
             current_limits=EXT_LIMIT()
             query=bind(k,'QueryInformationJobObject',B,P,C.c_int,P,D,P)
             require(query(job,9,C.byref(current_limits),C.sizeof(current_limits),None),'job readback')
-            if not member.value or current_limits.basic.flags!=limits.basic.flags or current_limits.basic.active_limit!=1 or current_limits.jobmem!=limits.jobmem:raise RuntimeError('Job security readback mismatch')
+            if not member.value or current_limits.basic.flags!=limits.basic.flags or current_limits.basic.active_limit!=1 or current_limits.processmem!=limits.processmem:raise RuntimeError('Job security readback mismatch')
+            print('PUBLIC_PROCESS_MEMORY_CAP_6GIB_CONFIRMED',flush=True)
             check=token_info(a,k,pi.process,sid);print('PUBLIC_SUSPENDED_TOKEN '+json.dumps(check),flush=True)
             for h in (inp,out,err):release(h)
             readers=[threading.Thread(target=supervised_drain,args=(h,n),daemon=True) for h,n in ((parent_out,'child.log'),(parent_err,'stderr.log'))]

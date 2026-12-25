@@ -225,7 +225,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                 'tokens':total-n,'input_tokens':n,'load_seconds':model_load,'tokenize_seconds':tokenize_seconds,
                 'tokens_per_second_including_prefill':(total-n)/elapsed,
                 'first_token_seconds':first,'generation_seconds':elapsed,
-                'peak_working_set':cnt.peakws,'finished':bool(done(gen))}),flush=True)
+                'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen))}),flush=True)
         finally:
             # Reverse creation order. Shutdown only after all opaque handles destroyed.
             for destroy, obj in reversed(cleanup):

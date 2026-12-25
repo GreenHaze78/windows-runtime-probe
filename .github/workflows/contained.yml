@@ -1,7 +1,7 @@
-name: Public x64 full interpreter and canonical custody qualification
+name: Public x64 exact six GiB process memory cap qualification
 on:
   push:
-    branches: [public-contained-full-custody-qualification]
+    branches: [public-contained-six-gib-cap]
 permissions:
   contents: read
 concurrency:
