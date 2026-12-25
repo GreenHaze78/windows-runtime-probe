@@ -133,7 +133,14 @@ jobs:
             # Fence compiled CLI paths before any public phoneme exercise or dictionary generation.
             # The file is produced by the already restricted compiler; create the rule once it exists.
             $target=if($arch -eq 'x64'){'x64'}else{'ARM64'}
-            Run-Native $cmake @('-S',$src,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs",'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON','-DCMAKE_C_FLAGS=/GS /guard:cf','-DCMAKE_CXX_FLAGS=/GS /guard:cf','-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
+            # MSVC does not implement GCC's __has_include_next. This is
+            # compiler-feature detection, not a modification of engine code.
+            Assert-Hash (Join-Path $src 'src/include/compat/endian.h') 'd9d0517fa9a3b2caabbbe84c5c003526779b1056549e7f08dbd0ce3b30c26875'
+            Assert-Hash (Join-Path $src 'src/include/compat/unistd.h') '8212bc3d2ad7eaae5a96f13399f7842793c7887dcbbc34578d4e6cc94f75deaa'
+            $shim=Join-Path $root 'msvc-feature-compat.h'
+            [IO.File]::WriteAllText($shim,"#ifndef __has_include_next`n#define __has_include_next(x) 0`n#endif`n",[Text.UTF8Encoding]::new($false))
+            Write-Host "MSVC feature shim: $((Get-FileHash $shim -Algorithm SHA256).Hash)"
+            Run-Native $cmake @('-S',$src,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs",'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON',"-DCMAKE_C_FLAGS=/GS /guard:cf /FI$shim","-DCMAKE_CXX_FLAGS=/GS /guard:cf /FI$shim",'-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
             Run-Native $cmake @('--build',$build,'--config','Release','--target','espeak-ng-bin','--parallel','2')
             $exe=@(Get-ChildItem $build -Recurse -Filter espeak-ng.exe -File)
             $dll=@(Get-ChildItem $build -Recurse -Filter espeak-ng.dll -File)
@@ -288,7 +295,14 @@ jobs:
             # Fence compiled CLI paths before any public phoneme exercise or dictionary generation.
             # The file is produced by the already restricted compiler; create the rule once it exists.
             $target=if($arch -eq 'x64'){'x64'}else{'ARM64'}
-            Run-Native $cmake @('-S',$src,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs",'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON','-DCMAKE_C_FLAGS=/GS /guard:cf','-DCMAKE_CXX_FLAGS=/GS /guard:cf','-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
+            # MSVC does not implement GCC's __has_include_next. This is
+            # compiler-feature detection, not a modification of engine code.
+            Assert-Hash (Join-Path $src 'src/include/compat/endian.h') 'd9d0517fa9a3b2caabbbe84c5c003526779b1056549e7f08dbd0ce3b30c26875'
+            Assert-Hash (Join-Path $src 'src/include/compat/unistd.h') '8212bc3d2ad7eaae5a96f13399f7842793c7887dcbbc34578d4e6cc94f75deaa'
+            $shim=Join-Path $root 'msvc-feature-compat.h'
+            [IO.File]::WriteAllText($shim,"#ifndef __has_include_next`n#define __has_include_next(x) 0`n#endif`n",[Text.UTF8Encoding]::new($false))
+            Write-Host "MSVC feature shim: $((Get-FileHash $shim -Algorithm SHA256).Hash)"
+            Run-Native $cmake @('-S',$src,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs",'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON',"-DCMAKE_C_FLAGS=/GS /guard:cf /FI$shim","-DCMAKE_CXX_FLAGS=/GS /guard:cf /FI$shim",'-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
             Run-Native $cmake @('--build',$build,'--config','Release','--target','espeak-ng-bin','--parallel','2')
             $exe=@(Get-ChildItem $build -Recurse -Filter espeak-ng.exe -File)
             $dll=@(Get-ChildItem $build -Recurse -Filter espeak-ng.dll -File)
