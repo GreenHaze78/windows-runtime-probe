@@ -3,7 +3,7 @@ No AI assets, application source, private data or policy changes.
 Only one temporary app-specific profile and temporary test directory grants.
 """
 import ctypes as C
-import json, os, socket, subprocess, sys, time, uuid
+import errno, json, os, socket, subprocess, sys, time, uuid
 from pathlib import Path
 from contextlib import ExitStack
 P=C.c_void_p; D=C.c_uint32; S=C.c_size_t; B=C.c_int32; W=C.c_wchar_p
@@ -80,6 +80,15 @@ def child_output(value):
     data=C.create_string_buffer(b);written=D()
     require(bind(k,'WriteFile',B,P,P,D,C.POINTER(D),P)(h,data,len(b),C.byref(written),None),'Write bounded witness')
     if written.value!=len(b):raise RuntimeError('Incomplete output witness')
+def permission_witness(exc,expected_winerrors):
+    # CPython CRT/socket wrappers may expose POSIX EACCES with no winerror.
+    # Count only an actual PermissionError with explicit access denial,
+    # never a missing file, timeout, DNS failure or other generic error.
+    if not isinstance(exc,PermissionError):raise RuntimeError('Expected explicit permission denial')
+    win=getattr(exc,'winerror',None)
+    if win not in expected_winerrors and not (win is None and exc.errno in (errno.EACCES,errno.EPERM)):
+        raise exc
+    return {'errno':exc.errno,'winerror':win}
 def child(section,secret,ip,appdata):
     k,a,_=api();current=bind(k,'GetCurrentProcess',P)()
     observations=token_info(a,k,current)
@@ -91,6 +100,7 @@ def child(section,secret,ip,appdata):
         child_output('PUBLIC_PROFILE_PATH_DIAGNOSTIC '+json.dumps(mismatches))
         raise RuntimeError('Profile environment path mismatch')
     observations['profile_environment_matches']=True
+    child_output('PUBLIC_PROFILE_ENVIRONMENT_MATCH')
     mapv=bind(k,'MapViewOfFile',P,P,D,D,D,S);unmap=bind(k,'UnmapViewOfFile',B,P);close=bind(k,'CloseHandle',B,P)
     addr=require(mapv(section,4,0,0,len(MARK)),'Read-only section view')
     try:
@@ -102,14 +112,15 @@ def child(section,secret,ip,appdata):
         if C.get_last_error()!=5:raise RuntimeError('Write failure not access denied')
     finally:
         require(unmap(addr),'Unmap read-only');require(close(section),'Close inherited section')
+    child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
     try: Path(secret).read_bytes()
     except PermissionError as e:
-        if getattr(e,'winerror',None)!=5:raise
+        child_output('PUBLIC_FILE_DENIED '+json.dumps(permission_witness(e,(5,))))
     else:raise RuntimeError('Non-granted file was readable')
     try:
         with socket.create_connection((ip,443),timeout=5):pass
     except PermissionError as e:
-        if getattr(e,'winerror',None) not in (5,10013):raise
+        child_output('PUBLIC_TCP_DENIED '+json.dumps(permission_witness(e,(5,10013))))
     else:raise RuntimeError('Network capability restriction failed')
     child_output(json.dumps(observations|{'section_read':True,'section_write_denied':True,'non_granted_file_denied':True,'direct_tcp_denied':True,'clean_mapping_close':True}))
 def parent(root):
@@ -215,7 +226,12 @@ def parent(root):
                 if wait(pi.process,10000)!=0:raise RuntimeError('Unable to observe child termination')
             require(close(pi.thread),'close child thread');require(close(pi.process),'close child process')
         # All process handles closed; log read-only via parent, validate exact witness.
-      result=json.loads((root/'child.log').read_text(encoding='utf-8').strip())
+      lines=(root/'child.log').read_text(encoding='utf-8').splitlines()
+      for prefix in ('PUBLIC_PROFILE_ENVIRONMENT_MATCH','PUBLIC_READ_ONLY_SECTION_WITNESS','PUBLIC_FILE_DENIED ','PUBLIC_TCP_DENIED '):
+          witnesses=[line for line in lines if line.startswith(prefix)]
+          if len(witnesses)!=1:raise RuntimeError('Exact child witness missing: '+prefix)
+          print(witnesses[0],flush=True)
+      result=json.loads(lines[-1])
       for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer','profile_environment_matches'):
           if result.get(field) is not True:raise RuntimeError('Missing witness: '+field)
       if result['capability_count']!=0:raise RuntimeError('Unexpected child capability count')
@@ -230,7 +246,7 @@ if __name__=='__main__':
         except BaseException as exc:
             # The probe uses no private model or user data. Do not log paths
             # or arbitrary exception text; only class and numeric Win32 code.
-            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None)}))
+            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None),'errno':getattr(exc,'errno',None)}))
             raise SystemExit(1)
     elif len(sys.argv)==2:parent(sys.argv[1])
     else:raise SystemExit('Usage: appcontainer_probe.py <temporary public stage>')

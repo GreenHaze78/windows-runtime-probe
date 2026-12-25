@@ -29,4 +29,11 @@ class ProbeTests(unittest.TestCase):
         seed=p.profile_environment('SYSTEM','/sandbox/AC','/public-user/local')
         self.assertIn('LOCALAPPDATA=/public-user/local\0',seed)
         self.assertIn('TEMP=/sandbox/AC/Temp\0',seed)
+    def test_explicit_posix_denial_is_not_timeout_or_missing(self):
+        import errno
+        for code in (errno.EACCES,errno.EPERM):
+            self.assertEqual(p.permission_witness(PermissionError(code,'denied'),(5,10013))['errno'],code)
+        with self.assertRaises(PermissionError):p.permission_witness(PermissionError(99,'unexpected'),(5,10013))
+        with self.assertRaises(RuntimeError):p.permission_witness(FileNotFoundError(2,'missing'),(5,))
+        with self.assertRaises(RuntimeError):p.permission_witness(TimeoutError(110,'timeout'),(5,10013))
 if __name__=='__main__':unittest.main()
