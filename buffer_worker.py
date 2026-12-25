@@ -160,9 +160,12 @@ def main(root, arch, prompt, sections, print, identity_check):
             if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):
                 raise RuntimeError('Unexpected public model metadata dimensions')
             config=create('OgaCreateConfigFromBuffer','OgaDestroyConfig',(C.c_char_p,cfg),(SZ,len(cfg)))
-            for name,api in [('model.onnx','OgaConfigAddModelData'),('model.onnx.data','OgaConfigAddExternalInitializerData')]:
+            m=sections['public-split.onnx']
+            check(b('OgaConfigAddModelData',P,P,C.c_char_p,P,SZ)(config,b'model.onnx',m.address,m.size))
+            for name in ('public-part-00.bin','public-part-01.bin'):
                 m=sections[name]
-                check(b(api,P,P,C.c_char_p,P,SZ)(config,name.encode('ascii'),m.address,m.size))
+                check(b('OgaConfigAddExternalInitializerData',P,P,C.c_char_p,P,SZ)(config,name.encode('ascii'),m.address,m.size))
+            print('PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND',flush=True)
             check(b('OgaConfigSetTokenizerData',P,P,C.c_char_p,SZ,C.c_char_p,SZ)(
                 config,tok_cfg,len(tok_cfg),tok_json,len(tok_json)))
             model=create('OgaCreateModelFromConfig','OgaDestroyModel',(P,config))

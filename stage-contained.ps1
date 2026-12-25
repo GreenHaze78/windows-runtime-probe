@@ -10,7 +10,7 @@ $machine = Get-CimInstance Win32_ComputerSystem
 $available = [int64]$sys.FreePhysicalMemory * 1024
 $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
 Write-Host "OS=$($sys.Caption); version=$($sys.Version); runner=$env:RUNNER_ARCH; availableRAM=$available; totalRAM=$($machine.TotalPhysicalMemory); logicalCPU=$($machine.NumberOfLogicalProcessors); freeDisk=$($disk.AvailableFreeSpace)"
-if ($available -lt 8GB -or $disk.AvailableFreeSpace -lt 10GB) { throw "Resource floor not met before download" }
+if ($available -lt 8GB -or $disk.AvailableFreeSpace -lt 15GB) { throw "Resource floor not met before download" }
 $stage = Join-Path $env:RUNNER_TEMP ("public-runtime-" + [guid]::NewGuid().ToString('N'))
 $bin = Join-Path $stage 'runtime'
 $model = Join-Path $stage 'model'
@@ -186,7 +186,7 @@ try {
     }
     # All public dependencies verified before creating the temporary profile.
     Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
-    foreach($name in 'contained_probe.py','buffer_worker.py','model-hashes.json'){
+    foreach($name in 'contained_probe.py','buffer_worker.py','model-hashes.json','split_public_model.py'){
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $py $name)
     }
     $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024

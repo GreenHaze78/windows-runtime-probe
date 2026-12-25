@@ -1,7 +1,7 @@
-name: Public ARM64 contained runtime identity qualification
+name: Public ARM64 contained split model qualification
 on:
   push:
-    branches: [public-arm64-contained-runtime-identity]
+    branches: [public-arm64-contained-split-qualification]
 permissions:
   contents: read
 concurrency:
