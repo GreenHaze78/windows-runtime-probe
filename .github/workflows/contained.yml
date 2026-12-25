@@ -1,7 +1,7 @@
-name: Public native direct DACL, failed-parent recovery and offline trust
+name: Public canonical volume and isolated interpreter trust
 on:
   push:
-    branches: [public-failed-parent-recovery]
+    branches: [public-canonical-trust-and-isolated-cli]
 permissions:
   contents: read
 concurrency:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Independently confirm descendant reaping
+      - name: Verify signed canonical path with isolated interpreter
         shell: pwsh
         env:
           PROBE_ARCH: x64
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Independently confirm descendant reaping
+      - name: Verify signed canonical path with isolated interpreter
         shell: pwsh
         env:
           PROBE_ARCH: arm64
