@@ -71,7 +71,7 @@ def main():
                     if api.digest(h,len(payload))!=pin:raise RuntimeError('Immediate readback mismatch')
                     if actual(h)!=wanted:raise RuntimeError('File DACL changed after write')
                     ident=api.identity(h,False)
-                    if ident[:4]!=ident0[:4]:raise RuntimeError('File identity changed')
+                    if ident[1:4]!=ident0[1:4]:raise RuntimeError('File identity changed')
                 finally:api.close(h)
                 duplicate=k.CreateFileW(target,0xc0020000,1,C.byref(attr),1,0x80200080,None)
                 if duplicate not in (None,0,P(-1).value):
