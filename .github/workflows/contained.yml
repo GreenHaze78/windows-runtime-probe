@@ -1,4 +1,4 @@
-name: Public native failed parent process tree reaping
+name: Public native direct DACL, failed-parent recovery and offline trust
 on:
   push:
     branches: [public-failed-parent-recovery]
@@ -23,7 +23,7 @@ jobs:
         run: ./stage-tree.ps1
   failure-arm64:
     needs: failure-x64
-    if: github.event.repository.visibility == 'public'
+    if: always() && github.event.repository.visibility == 'public'
     runs-on: windows-11-arm
     timeout-minutes: 10
     steps:
