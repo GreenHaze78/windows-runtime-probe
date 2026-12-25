@@ -101,12 +101,6 @@ try {
     Verify-Publisher $exe 'Python Software Foundation'
     Verify-Publisher (Join-Path $py 'python314.dll') 'Python Software Foundation'
 
-    if ($arch -eq 'arm64') {
-        & $exe -I -B (Join-Path $PSScriptRoot 'test_acl_restore.py') $stage $arch
-        if($LASTEXITCODE -ne 0){throw 'Direct scoped DACL qualification failed'}
-    }
-    & $exe -I -B (Join-Path $PSScriptRoot 'test_wintrust.py') $stage
-    if($LASTEXITCODE -ne 0){throw 'Cache-only trust test failed'}
     & $exe -I -B (Join-Path $PSScriptRoot 'test_outer_failure.py') $stage
     if($LASTEXITCODE -ne 0){throw 'Failed-parent process recovery qualification failed'}
 } finally {

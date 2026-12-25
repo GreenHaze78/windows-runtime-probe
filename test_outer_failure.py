@@ -19,11 +19,35 @@ def main():
         k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
         def start(job):
             nonlocal child
-            job.start(exe,['-I','-B',source/'orphan_parent.py',base],base,env)
+            # Inline minimal parent eliminates imports from the checked-out
+            # script directory before the first witness. All data is public.
+            program = r'''
+import sys, os, pathlib, subprocess, time, traceback
+root=pathlib.Path(sys.argv[1])
+with (root/'parent.log').open('w',encoding='utf-8') as log:
+    try:
+        log.write('parent started\n');log.flush()
+        child=subprocess.Popen([sys.argv[2],'-I','-B','-c','import time;time.sleep(120)'],
+              stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+              shell=False,close_fds=True,creationflags=subprocess.CREATE_NO_WINDOW)
+        (root/'pid.tmp').write_text(str(child.pid),encoding='ascii')
+        (root/'pid.tmp').rename(root/'pid')
+        end=time.monotonic()+20
+        while not (root/'exit-now').exists():
+            if time.monotonic()>end:raise TimeoutError('handshake')
+            time.sleep(.05)
+    except BaseException:
+        traceback.print_exc(file=log);log.flush();os._exit(24)
+os._exit(23)
+'''
+            job.start(exe,['-I','-B','-c',program,base,exe],stage,env)
             end=time.monotonic()+20
             while not (base/'pid').exists():
                 if (base/'failure').is_file():raise RuntimeError('Explicit descendant fixture failed '+(base/'failure').read_text(encoding='ascii'))
-                if job.wait(job.pi.process,0)==0:raise RuntimeError('Fixture parent exited before descendant witness')
+                if job.wait(job.pi.process,0)==0:
+                    code=D();require(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(job.pi.process,C.byref(code)),'parent early exit')
+                    diagnostic=(base/'parent.log').read_text(encoding='utf-8') if (base/'parent.log').exists() else 'parent log absent'
+                    raise RuntimeError(f'Fixture parent early exit 0x{code.value:08x}: '+diagnostic)
                 if time.monotonic()>end:raise TimeoutError('Descendant did not start')
                 time.sleep(.05)
             pid=int((base/'pid').read_text(encoding='ascii'))

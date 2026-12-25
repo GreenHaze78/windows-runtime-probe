@@ -1,7 +1,7 @@
-name: Public native direct DACL, failed-parent recovery and offline trust
+name: Public native minimal failed-parent recovery with explicit diagnostics
 on:
   push:
-    branches: [public-failed-parent-recovery]
+    branches: [public-failed-parent-recovery-v2]
 permissions:
   contents: read
 concurrency:
