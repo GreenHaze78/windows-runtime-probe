@@ -1,7 +1,7 @@
-name: Public offline Whisper native CPU qualification
+name: Public offline Whisper native bounded ABI qualification
 on:
   push:
-    branches: [public-whisper-qualification]
+    branches: [public-whisper-abi-qualification]
 permissions:
   contents: read
 concurrency:
@@ -24,7 +24,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $pins = @{
-            'CMakeLists.txt' = '1b6b0154b69a1e1b5d134ac24ad4fb257a2abf5d7bd263a3ce0d2a2c866ad822'
+            'CMakeLists.txt' = '2b2107d35e06dbc564ed6f3637454c0e343eb8b0e6045c4bf8af0bd649bba88d'
             'fixture-1.b64' = '1cebf3244ffe936219fa1e9e09a4a25ed55c9cc98d2211cf1930856909d84611'
             'fixture-10.b64' = 'c006d1dc5576c457125c6f5005551c7140dd0286c67ac804e19e0c8b0c44d43e'
             'fixture-2.b64' = '88d7961d42fdfb4ec32ffc2038b8362b98e88d200119b0ee504078b7976f3809'
@@ -36,8 +36,10 @@ jobs:
             'fixture-8.b64' = 'a67c0677d77d7dce8e7495a89294fe6ddbb57c22e479c434e9d8e25c1729b72e'
             'fixture-9.b64' = 'e976bb70e1540cfebdada86503a8c712daaa9c9d5f9acdd161347229cead2b7f'
             'fixtures.json' = '4717b8121120aeaba7aeb2925624e9a749c186b6d46a7ed4683770a963b4c666'
-            'probe.cpp' = '4ad063a272b8dc30f9a0706b52890ef37f3bb3b4f5983fcf11f5cedc20e00c7b'
-            'stage-and-test.ps1' = 'f9aa312713af1961fe3e9ee2e5dad75c67f29080b32e602efa3420fc41eb3b53'
+            'probe.cpp' = 'bee33e1af5aabe1b0247a43f1fa820d51b2d9eec3382a1edcda4a715f1f90730'
+            'recognizer_abi.cpp' = '01c5817a012a80665795b6c0f1b2ed98aaf84b3230af21b773b520a075d6f763'
+            'recognizer_abi.h' = 'b2f3830bc73e042615d5c9c0e5a16a2cb7cd6f6816a54527ed1021058c14d251'
+            'stage-and-test.ps1' = '24017f579be271eee4fcb8a4ca5194a694f16944345343bbcf83539bff6d9cf9'
           }
           foreach($n in $pins.Keys) {
             $actual=(Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -61,7 +63,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $pins = @{
-            'CMakeLists.txt' = '1b6b0154b69a1e1b5d134ac24ad4fb257a2abf5d7bd263a3ce0d2a2c866ad822'
+            'CMakeLists.txt' = '2b2107d35e06dbc564ed6f3637454c0e343eb8b0e6045c4bf8af0bd649bba88d'
             'fixture-1.b64' = '1cebf3244ffe936219fa1e9e09a4a25ed55c9cc98d2211cf1930856909d84611'
             'fixture-10.b64' = 'c006d1dc5576c457125c6f5005551c7140dd0286c67ac804e19e0c8b0c44d43e'
             'fixture-2.b64' = '88d7961d42fdfb4ec32ffc2038b8362b98e88d200119b0ee504078b7976f3809'
@@ -73,8 +75,10 @@ jobs:
             'fixture-8.b64' = 'a67c0677d77d7dce8e7495a89294fe6ddbb57c22e479c434e9d8e25c1729b72e'
             'fixture-9.b64' = 'e976bb70e1540cfebdada86503a8c712daaa9c9d5f9acdd161347229cead2b7f'
             'fixtures.json' = '4717b8121120aeaba7aeb2925624e9a749c186b6d46a7ed4683770a963b4c666'
-            'probe.cpp' = '4ad063a272b8dc30f9a0706b52890ef37f3bb3b4f5983fcf11f5cedc20e00c7b'
-            'stage-and-test.ps1' = 'f9aa312713af1961fe3e9ee2e5dad75c67f29080b32e602efa3420fc41eb3b53'
+            'probe.cpp' = 'bee33e1af5aabe1b0247a43f1fa820d51b2d9eec3382a1edcda4a715f1f90730'
+            'recognizer_abi.cpp' = '01c5817a012a80665795b6c0f1b2ed98aaf84b3230af21b773b520a075d6f763'
+            'recognizer_abi.h' = 'b2f3830bc73e042615d5c9c0e5a16a2cb7cd6f6816a54527ed1021058c14d251'
+            'stage-and-test.ps1' = '24017f579be271eee4fcb8a4ca5194a694f16944345343bbcf83539bff6d9cf9'
           }
           foreach($n in $pins.Keys) {
             $actual=(Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant()

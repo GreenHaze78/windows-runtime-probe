@@ -4,7 +4,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
-#include "whisper.h"
+#include "recognizer_abi.h"
 #include <psapi.h>
 #include <cctype>
 #include <userenv.h>
@@ -103,36 +103,37 @@ std::vector<unsigned char> read_wav(const std::wstring& path){
  return std::vector<unsigned char>(b.begin()+44,b.end());
 }
 
-constexpr DWORD MODEL_BYTES=147964211;
+
+constexpr DWORD MODEL_BYTES=ASR_MODEL_BYTES;
 struct WarmModel {
+ HMODULE module{};
+ void*ctx=nullptr;
+ decltype(&asr_open) open=nullptr;
+ decltype(&asr_decode) decode=nullptr;
+ decltype(&asr_close) close=nullptr;
  std::vector<unsigned char> bytes;
- whisper_context *ctx=nullptr;
- ~WarmModel(){if(ctx)whisper_free(ctx);}
-};
-void quiet_log(enum ggml_log_level,const char*,void*) {}
-std::string transcript(whisper_context*ctx,const std::vector<unsigned char>& raw,float& probability){
- std::vector<float> samples(raw.size()/2);
- for(size_t i=0;i<samples.size();++i){int16_t s;memcpy(&s,raw.data()+2*i,2);samples[i]=float(s)/32768.0f;}
- auto params=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
- params.n_threads=2;params.language="en";params.detect_language=false;params.translate=false;
- params.no_context=true;params.no_timestamps=true;params.single_segment=true;
- params.print_realtime=false;params.print_progress=false;params.print_timestamps=false;params.print_special=false;
- params.temperature=0.0f;params.temperature_inc=0.0f;params.suppress_blank=true;params.suppress_nst=true;
- params.max_tokens=128;params.greedy.best_of=1;
- if(whisper_full(ctx,params,samples.data(),int(samples.size()))!=0)throw std::runtime_error("native recognition failed");
- const int count=whisper_full_n_segments(ctx);ok(count>=0&&count<=16,"bounded segment count");
- std::string result;float sum=0;unsigned tokens=0;
- for(int i=0;i<count;i++){
-  const char*t=whisper_full_get_segment_text(ctx,i);
-  if(!t)throw std::runtime_error("No bounded segment text");
-  size_t n=strnlen_s(t,900);ok(n<900&&result.size()+n<=900,"bounded transcript");
-  result.append(t,n);
-  int k=whisper_full_n_tokens(ctx,i);ok(k>=0&&k<=128,"bounded token count");
-  for(int j=0;j<k;j++){float q=whisper_full_get_token_p(ctx,i,j);ok(std::isfinite(q)&&q>=0&&q<=1,"finite token confidence");sum+=q;tokens++;}
+ ~WarmModel(){if(ctx&&close)close(ctx);if(module)FreeLibrary(module);}
+ void init(const std::wstring&path,const std::array<DWORD,5>&expected){
+  module=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+  ok(module!=nullptr,"load exact app-local ASR ABI");
+  wchar_t actual[1024];DWORD count=GetModuleFileNameW(module,actual,1024);ok(count>0&&count<1024&&CompareStringOrdinal(actual,-1,path.c_str(),-1,TRUE)==CSTR_EQUAL,"ASR DLL selected exact path");
+  Handle h(read_held(actual));ok(file_id(info(h))==expected,"actual DLL identity");
+  auto version=reinterpret_cast<decltype(&asr_abi_version)>(GetProcAddress(module,"asr_abi_version"));
+  open=reinterpret_cast<decltype(open)>(GetProcAddress(module,"asr_open"));
+  decode=reinterpret_cast<decltype(decode)>(GetProcAddress(module,"asr_decode"));
+  close=reinterpret_cast<decltype(close)>(GetProcAddress(module,"asr_close"));
+  ok(version&&open&&decode&&close&&version()==ASR_ABI_VERSION,"exact bounded ASR ABI");
+  // Refuse invalid model extent before valid model initialization.
+  void*bad=nullptr;ok(open(bytes.data(),(uint32_t)bytes.size()-1,&bad)==1&&bad==nullptr,"invalid model extent denied");
+  ok(open(bytes.data(),(uint32_t)bytes.size(),&ctx)==0&&ctx,"native model open");
  }
- for(char&c:result)if((unsigned char)c<32)c=' ';
- probability=tokens?sum/tokens:0;
- return result;
+};
+std::string transcript(WarmModel&m,const std::vector<unsigned char>&raw,float&mean){
+ std::vector<int16_t> samples(raw.size()/2);memcpy(samples.data(),raw.data(),raw.size());
+ std::array<char,ASR_MAX_OUTPUT> text{};uint32_t written=0;
+ ok(m.decode(m.ctx,samples.data(),(uint32_t)samples.size(),text.data(),(uint32_t)text.size(),&written,&mean)==0,"native ASR decode");
+ ok(written<text.size()&&text[written]==0&&strnlen_s(text.data(),text.size())==written&&std::isfinite(mean)&&mean>=0&&mean<=1,"bounded native result");
+ return std::string(text.data(),written);
 }
 std::string normal(const std::string&text){
  // Predeclared word normalization: lowercase, digits 0-9, literal plus
@@ -155,7 +156,7 @@ unsigned edits(const std::string&a,const std::string&b){
  auto x=words(a),y=words(b);std::vector<unsigned> d(y.size()+1);for(unsigned j=0;j<d.size();j++)d[j]=j;
  for(unsigned i=1;i<=x.size();i++){unsigned prev=d[0];d[0]=i;for(unsigned j=1;j<=y.size();j++){unsigned t=d[j];d[j]=std::min({d[j]+1,d[j-1]+1,prev+(x[i-1]!=y[j-1])});prev=t;}}return d.back();
 }
-int child(const fs::path&root,const std::array<DWORD,5>&expectedModel,const std::wstring&ip){
+int child(const fs::path&root,const std::array<DWORD,5>&expectedModel,const std::array<DWORD,5>&expectedDll,const std::wstring&ip){
  ensure_native();token_check(GetCurrentProcess(),nullptr);BOOL member=FALSE;ok(IsProcessInJob(GetCurrentProcess(),nullptr,&member)&&member,"child in job");
  HANDLE bad=CreateFileW((root/L"not-granted.txt").c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
  if(bad!=INVALID_HANDLE_VALUE){CloseHandle(bad);throw std::runtime_error("non-granted test file readable");}
@@ -163,22 +164,24 @@ int child(const fs::path&root,const std::array<DWORD,5>&expectedModel,const std:
  Handle model(read_held((root/L"ggml-base.en.bin").wstring()));
  ok(file_id(info(model))==expectedModel&&expectedModel[3]==0&&expectedModel[4]==MODEL_BYTES,"exact public model identity");
  WarmModel m;m.bytes.resize(MODEL_BYTES);DWORD got=0;ok(ReadFile(model,m.bytes.data(),MODEL_BYTES,&got,nullptr)&&got==MODEL_BYTES,"exact model bytes");
- whisper_log_set(quiet_log,nullptr);
- auto cp=whisper_context_default_params();cp.use_gpu=false;cp.flash_attn=false;
+
+ const auto dll=(root/L"public-asr-core.dll").wstring();Handle dllLease(read_held(dll));ok(file_id(info(dllLease))==expectedDll,"exact ASR DLL custody");
  ULONGLONG start=GetTickCount64();
- m.ctx=whisper_init_from_buffer_with_params(m.bytes.data(),m.bytes.size(),cp);ok(m.ctx!=nullptr,"CPU model load");
- std::cout<<"PUBLIC_WHISPER_MODEL_READY_MS "<<GetTickCount64()-start<<"\n"<<std::flush;
+ m.init(dll,expectedDll);
+ std::cout<<"PUBLIC_WHISPER_ABI_VERSION 1 MODEL_READY_MS "<<GetTickCount64()-start<<"\n"<<std::flush;
  const std::array<std::string,10> expected{"what is two plus two","what color is the sky","please open the window","the weather is nice today","please set a timer for five minutes","the computer is connected to the network","the server uses a secure connection","check the address and subnet mask","save the file before closing the program","we can review this answer tomorrow"};
  std::array<std::string,10> first{};unsigned totalEdits=0,totalWords=0,exact=0;
  for(int pass=0;pass<2;++pass)for(unsigned i=1;i<=expected.size();i++){
   auto raw=read_wav((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
-  float p=0;ULONGLONG began=GetTickCount64();auto result=transcript(m.ctx,raw,p);auto normalized=normal(result);
+  float p=0;ULONGLONG began=GetTickCount64();auto result=transcript(m,raw,p);auto normalized=normal(result);
   unsigned err=edits(expected[i-1],normalized);
   if(pass==0){first[i-1]=result;totalEdits+=err;totalWords+=(unsigned)words(expected[i-1]).size();exact+=err==0;}
   else ok(first[i-1]==result,"exact repeated independent decode on retained model");
   std::cout<<"PUBLIC_WHISPER_CASE "<<i<<" pass="<<(pass+1)<<" ms="<<GetTickCount64()-began<<" tokenMean="<<p<<" edits="<<err<<" text="<<result<<"\n"<<std::flush;
  }
- whisper_free(m.ctx);m.ctx=nullptr;
+ ok(m.close(m.ctx)==0,"native session close");m.ctx=nullptr;
+ ok(FreeLibrary(m.module)!=0,"native DLL unload");m.module=nullptr;
+ ok(file_id(info(dllLease))==expectedDll,"exact DLL custody through close");
  ok(file_id(info(model))==expectedModel,"model identity retained");
  PROCESS_MEMORY_COUNTERS_EX pm{};pm.cb=sizeof(pm);ok(GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm),sizeof(pm)),"resource counters");
  std::cout<<"PUBLIC_WHISPER_CLOSE exact="<<exact<<" words="<<totalWords<<" edits="<<totalEdits<<" peakWorking="<<pm.PeakWorkingSetSize<<" peakCommit="<<pm.PeakPagefileUsage<<"\n"<<std::flush;
@@ -207,11 +210,13 @@ void drain(HANDLE h,const char* kind){
 int parent(){
  ensure_native();fs::path exe=exe_path(),root=exe.parent_path(),childExe=root/L"public-asr-child.exe";
  const auto ip=parent_network_baseline();auto model=root/L"ggml-base.en.bin";Handle modelLease(read_held(model.wstring()));auto eid=file_id(info(modelLease));ok(eid[3]==0&&eid[4]==MODEL_BYTES,"model extent");
+ auto dll=root/L"public-asr-core.dll";Handle dllLease(read_held(dll.wstring()));auto did=file_id(info(dllLease));
  std::wstring profile=L"PublicOfflineAsrProbe."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64());
  PSID sid=nullptr;hr(CreateAppContainerProfile(profile.c_str(),L"Public offline ASR probe",L"Disposable zero capability test",nullptr,0,&sid),"create temporary profile");
  struct Profile{std::wstring n;PSID s;~Profile(){if(s)FreeSid(s);if(!n.empty())DeleteAppContainerProfile(n.c_str());}} own{profile,sid};
  grant(root.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);grant(childExe.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);
  grant((root/L"ggml-base.en.bin").wstring(),sid,FILE_GENERIC_READ);
+ grant(dll.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);
  for(unsigned i=1;i<=10;i++)grant((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring(),sid,FILE_GENERIC_READ);
  Handle exeLease(read_held(childExe.wstring()));std::array<Handle,10> wavLeases;
  for(unsigned i=1;i<=10;i++)wavLeases[i-1].h=read_held((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
@@ -233,7 +238,7 @@ int parent(){
  DWORD childPolicy=PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
  ok(UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,&childPolicy,sizeof(childPolicy),nullptr,nullptr),"restricted child process policy");
  STARTUPINFOEXW si{};si.StartupInfo.cb=sizeof(si);si.StartupInfo.dwFlags=STARTF_USESTDHANDLES;si.StartupInfo.hStdInput=inRead;si.StartupInfo.hStdOutput=outWrite;si.StartupInfo.hStdError=errWrite;si.lpAttributeList=list;
- std::wstring cmd=quote(childExe.wstring())+L" --child "+quote(ip);for(DWORD v:eid)cmd+=L" "+std::to_wstring(v);
+ std::wstring cmd=quote(childExe.wstring())+L" --child "+quote(ip);for(DWORD v:eid)cmd+=L" "+std::to_wstring(v);for(DWORD v:did)cmd+=L" "+std::to_wstring(v);
  PROCESS_INFORMATION pi{};ok(CreateProcessW(childExe.c_str(),cmd.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,root.c_str(),&si.StartupInfo,&pi),"suspended child");
  Handle process(pi.hProcess),thread(pi.hThread);bool assigned=false;
  try{
@@ -253,6 +258,6 @@ int parent(){
 }
 int wmain(int argc,wchar_t**argv){try{
  if(argc==1)return parent();
- if(argc==8&&wcscmp(argv[1],L"--child")==0){std::array<DWORD,5> e{};for(unsigned i=0;i<5;i++)e[i]=std::stoul(argv[i+3]);return child(fs::path(exe_path()).parent_path(),e,argv[2]);}
+ if(argc==13&&wcscmp(argv[1],L"--child")==0){std::array<DWORD,5> e{},d{};for(unsigned i=0;i<5;i++){e[i]=std::stoul(argv[i+3]);d[i]=std::stoul(argv[i+8]);}return child(fs::path(exe_path()).parent_path(),e,d,argv[2]);}
  throw std::runtime_error("usage refused");
  }catch(const std::exception& e){std::cerr<<"PUBLIC_ASR_FAILURE "<<e.what()<<"\n"<<std::flush;return 5;}}

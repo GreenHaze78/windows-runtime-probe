@@ -97,7 +97,7 @@ try {
 
  $target=if($arch -eq 'x64'){'x64'}else{'ARM64'}
  Run-Native $cmake @('-S',$PSScriptRoot,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs","-DPUBLIC_REVIEWED_SOURCE=$source",'-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON')
- Run-Native $cmake @('--build',$build,'--config','Release','--parallel','2','--target','public-asr-probe','public-asr-child')
+ Run-Native $cmake @('--build',$build,'--config','Release','--parallel','2','--target','public-asr-probe','public-asr-child','public-asr-core')
  $exe=@(Get-ChildItem -LiteralPath $build -Recurse -Filter public-asr-probe.exe -File)
  if($exe.Count -ne 1){throw 'Expected exact public native test executable'}
  $candidate=Join-Path $test 'public-asr-probe.exe'
@@ -108,11 +108,19 @@ try {
  $childDest=Join-Path $test 'public-asr-child.exe'
  Copy-Item -LiteralPath $child[0].FullName -Destination $childDest
  Verify-PE $childDest $true
+ $dll=@(Get-ChildItem -LiteralPath $build -Recurse -Filter public-asr-core.dll -File)
+ if($dll.Count -ne 1){throw 'Expected exact native ASR ABI library'}
+ $dllDest=Join-Path $test 'public-asr-core.dll'
+ Copy-Item -LiteralPath $dll[0].FullName -Destination $dllDest
+ Verify-PE $dllDest $true
  if(!$dumpbin){throw 'No existing native PE inspection'}
  Run-Native $dumpbin[0].FullName @('/DEPENDENTS',$candidate)
  Run-Native $dumpbin[0].FullName @('/LOADCONFIG',$candidate)
  Run-Native $dumpbin[0].FullName @('/HEADERS',$childDest)
  Run-Native $dumpbin[0].FullName @('/LOADCONFIG',$childDest)
+ Run-Native $dumpbin[0].FullName @('/DEPENDENTS',$dllDest)
+ Run-Native $dumpbin[0].FullName @('/EXPORTS',$dllDest)
+ Run-Native $dumpbin[0].FullName @('/LOADCONFIG',$dllDest)
  $fixtures=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures.json') -Raw|ConvertFrom-Json
  if(@($fixtures).Count -ne 10){throw 'Unexpected generic input extent'}
  for($i=1;$i -le 10;$i++){
