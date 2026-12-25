@@ -5,6 +5,9 @@ Only one temporary app-specific profile and temporary test directory grants.
 import ctypes as C
 import hashlib, errno, msvcrt, threading, json, os, socket, subprocess, sys, time, uuid
 from pathlib import Path
+PUBLIC_PROMPTS=["Compute (17 × 6) − 9. Answer only the integer.","Three runners finish: Jae ahead of Kira, Mira ahead of Jae. Who finished first? Answer with the name only.","In Python, x=0; for i in range(4): x += i*i. What integer does print(x) output? Answer only the integer.","What is the IPv4 network address for 192.0.2.66/26? Answer only the address.","A computer can reach a known server IP but cannot resolve the server's domain name. Which protocol/service should be checked first? Answer only its three-letter abbreviation.","A claim says the capital of Canada is Toronto. Correct the claim: answer only the city.","Alex puts 8 screws in a box, gives away 3, adds 2, then removes 4. How many remain? Answer only the integer.","Compute (17 × 6) − 9. Answer only the integer."]
+PUBLIC_CASES=["arithmetic","ordering","python","network","troubleshooting","fact_correction","context","independent_repeat"]
+
 from contextlib import ExitStack
 sys.path.insert(0,str(Path(__file__).absolute().parent))
 P=C.c_void_p; D=C.c_uint32; S=C.c_size_t; B=C.c_int32; W=C.c_wchar_p
@@ -289,7 +292,7 @@ def child(entries,secret,ip,appdata,root,nonce):
         if set(sections)!=set(('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')):raise RuntimeError('Missing sections')
         child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
         child_output('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED')
-        main(Path(root),'arm64','Name the color of a clear daytime sky. Answer with one word.',sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
+        main(Path(root),'arm64',PUBLIC_PROMPTS,sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
     finally:
         for section in reversed(list(sections.values())):section.close()
     child_output('PUBLIC_READ_ONLY_MAPPINGS_CLOSED')
@@ -495,13 +498,22 @@ def parent(root):
           if lines.count(marker)!=1:raise RuntimeError('Missing inference witness: '+marker)
       print('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED',flush=True)
       print('PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND',flush=True)
-      if lines.count('PUBLIC_LOADED_PATHS_MATCH')!=2:raise RuntimeError('Incomplete loaded path witness')
+      if lines.count('PUBLIC_LOADED_PATHS_MATCH')!=len(PUBLIC_PROMPTS)+1:raise RuntimeError('Incomplete loaded path witness')
       id_lines=[line for line in lines if line.startswith('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES ')]
-      if len(id_lines)!=3:raise RuntimeError('Missing exact runtime identity witnesses')
+      if len(id_lines)!=len(PUBLIC_PROMPTS)+2:raise RuntimeError('Missing exact runtime identity witnesses')
       for line in id_lines:print(line,flush=True)
       responses=[json.loads(line) for line in lines if line.startswith('{') and '"answer"' in line]
-      if len(responses)!=1 or responses[0]['answer'].strip().casefold().rstrip('.')!='blue' or not responses[0]['finished']:raise RuntimeError('Actual response failed')
-      print('PUBLIC_CONTAINED_INFERENCE '+json.dumps(responses[0]),flush=True)
+      if len(responses)!=len(PUBLIC_PROMPTS) or any(r['case_index']!=i or r['prompt']!=PUBLIC_PROMPTS[i] or not r['finished'] for i,r in enumerate(responses)):
+          raise RuntimeError('Bounded independent response suite incomplete')
+      expected=['93','mira','14','192.0.2.64','dns','ottawa','3','93']
+      scores=[]
+      for i,r in enumerate(responses):
+          exact=r['answer'].strip().casefold().rstrip('.')==expected[i]
+          scores.append(exact)
+          print('PUBLIC_CASE_RESULT '+json.dumps({'case':PUBLIC_CASES[i],'exact_match':exact,**r}),flush=True)
+      repeated=responses[0]['answer']==responses[-1]['answer']
+      print('PUBLIC_REASONING_SCORE '+json.dumps({'distinct_exact_pass':sum(scores[:-1]),'distinct_total':len(scores)-1,'repeat_exact_byte_match':repeated,'token_caps_reached':sum(r['token_cap_reached'] for r in responses)}),flush=True)
+      if not repeated:raise RuntimeError('Independent deterministic repeat differed')
       result=json.loads(lines[-1])
       for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer','profile_environment_matches'):
           if result.get(field) is not True:raise RuntimeError('Missing witness: '+field)
