@@ -1,7 +1,7 @@
-name: Public x64 contained runtime identity qualification
+name: Public x64 contained split model qualification
 on:
   push:
-    branches: [public-contained-runtime-identity]
+    branches: [public-contained-split-qualification]
 permissions:
   contents: read
 concurrency:

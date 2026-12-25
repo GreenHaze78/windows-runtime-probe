@@ -224,7 +224,7 @@ def child(entries,secret,ip,appdata,root,receipt):
         for name,handle,length in entries:
             if name in sections:raise RuntimeError('Duplicate section')
             sections[name]=ChildSection(k,handle,length)
-        if set(sections)!=set(('model.onnx','model.onnx.data','genai_config.json','tokenizer_config.json','tokenizer.json')):raise RuntimeError('Missing sections')
+        if set(sections)!=set(('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')):raise RuntimeError('Missing sections')
         child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
         main(Path(root),'x64','Name the color of a clear daytime sky. Answer with one word.',sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
     finally:
@@ -265,7 +265,11 @@ def parent(root):
         # Parent retains read-only file handles and section objects through
         # confirmed child exit. Child never receives model directory access.
         pins=json.loads((app/'model-hashes.json').read_text())
-        names=('model.onnx','model.onnx.data','genai_config.json','tokenizer_config.json','tokenizer.json')
+        from split_public_model import main as split_model
+        derived=split_model(root/'model')
+        if set(derived)!={'public-split.onnx','public-part-00.bin','public-part-01.bin'}:raise RuntimeError('Unexpected split set')
+        pins.update({name:row[1] for name,row in derived.items()})
+        names=('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')
         current=bind(k,'GetCurrentProcess',P)()
         entries=[]
         for name in names:
@@ -339,7 +343,7 @@ def parent(root):
         limits=EXT_LIMIT();limits.basic.flags=0x2000|0x8|0x200;limits.basic.active_limit=1;limits.jobmem=10*1024**3
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=err;si.attributes=C.cast(attrs,P)
-        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',json.dumps(entries,separators=(',',':')),str(root/'model'/'model.onnx'),ip,appdata,str(root),json.dumps(receipt,separators=(',',':'))]))
+        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',json.dumps(entries,separators=(',',':')),str(root/'model'/'public-part-00.bin'),ip,appdata,str(root),json.dumps(receipt,separators=(',',':'))]))
         # The previous actual child showed a duplicated Packages/<profile>/AC
         # suffix. Derive the single local-data base from the documented API
         # path instead of inheriting any caller environment variables.
@@ -390,8 +394,9 @@ def parent(root):
           witnesses=[line for line in lines if line.startswith(prefix)]
           if len(witnesses)!=1:raise RuntimeError('Exact child witness missing: '+prefix)
           print(witnesses[0],flush=True)
-      for marker in ('PUBLIC_MEMORY_CONFIG_MODEL_CREATED','GENAI_SHUTDOWN_OK','PUBLIC_READ_ONLY_MAPPINGS_CLOSED'):
+      for marker in ('PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND','PUBLIC_MEMORY_CONFIG_MODEL_CREATED','GENAI_SHUTDOWN_OK','PUBLIC_READ_ONLY_MAPPINGS_CLOSED'):
           if lines.count(marker)!=1:raise RuntimeError('Missing inference witness: '+marker)
+      print('PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND',flush=True)
       if lines.count('PUBLIC_LOADED_PATHS_MATCH')!=2:raise RuntimeError('Incomplete loaded path witness')
       id_lines=[line for line in lines if line.startswith('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES ')]
       if len(id_lines)!=3:raise RuntimeError('Missing exact runtime identity witnesses')
