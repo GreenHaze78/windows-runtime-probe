@@ -201,11 +201,49 @@ jobs:
               $relative=$_.FullName.Substring($data.Length+1).Replace([char]92,[char]47)
               Write-Host "FULLDATA $relative $($_.Length) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
             }
+            # Stage only public build outputs after all qualification checks have passed.
+            $transfer=Join-Path $env:RUNNER_TEMP ("public-espeak-transfer-"+$arch)
+            if(Test-Path -LiteralPath $transfer){throw 'Transfer directory already exists'}
+            New-Item -ItemType Directory -Path $transfer | Out-Null
+            if(@(Get-ChildItem -LiteralPath $data -Recurse -Force | Where-Object {($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0}).Count -ne 0){throw 'Unexpected public data link'}
+            Copy-Item -LiteralPath $dll[0].FullName -Destination (Join-Path $transfer 'espeak-ng.dll')
+            Copy-Item -LiteralPath $data -Destination (Join-Path $transfer 'espeak-ng-data') -Recurse
+            Copy-Item -LiteralPath (Join-Path $src 'COPYING') -Destination (Join-Path $transfer 'COPYING')
+            Copy-Item -LiteralPath $deps -Destination (Join-Path $transfer 'deps-build-only.cmake')
+            Copy-Item -LiteralPath $shim -Destination (Join-Path $transfer 'msvc-feature-compat.h')
+            Copy-Item -LiteralPath $cmakeTop -Destination (Join-Path $transfer 'CMakeLists-build-probe.txt')
+            Copy-Item -LiteralPath $probeSource -Destination (Join-Path $transfer 'public-direct-probe.c')
+            # Retain corresponding exact upstream source once, not redundant copies.
+            if($arch -eq 'x64'){
+              Run-Native $git @('-C',$src,'archive','--format=zip',("--output="+(Join-Path $transfer 'espeak-ng-1.52.0-original-source.zip')),$commit)
+            }
+            $fileRows=@(Get-ChildItem -LiteralPath $transfer -Recurse -Force -File | Sort-Object FullName | ForEach-Object {
+              [ordered]@{path=$_.FullName.Substring($transfer.Length+1).Replace([char]92,[char]47);bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+            })
+            [long]$total=0;foreach($row in $fileRows){$total+=[long]$row.bytes}
+            if($fileRows.Count -gt 600 -or $total -gt 64MB){throw 'Public transfer exceeds bounded scope'}
+            $manifest=[ordered]@{format=1;architecture=$arch;upstreamCommit=$commit;upstreamTree=$tree;workflowCommit=$env:GITHUB_SHA;visualStudio=$instances[0].installationVersion;files=$fileRows}
+            [IO.File]::WriteAllText((Join-Path $transfer 'PUBLIC_BUILD_MANIFEST.json'),($manifest|ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false))
+            Write-Host "PUBLIC_TRANSFER bytes=$total files=$($fileRows.Count) manifest=$((Get-FileHash (Join-Path $transfer 'PUBLIC_BUILD_MANIFEST.json') -Algorithm SHA256).Hash.ToLowerInvariant())"
             Write-Host "PASS_PUBLIC_ORIGINAL_ESPEAK $arch no_audio_dependencies repeatable_phonemes"
           } finally {
             Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
             if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
           }
+      - name: Temporary public-only binary and corresponding source transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-espeak-152-x64
+          path: ${{ runner.temp }}/public-espeak-transfer-x64
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 6
+      - name: Remove exact disposable transfer directory
+        if: always()
+        shell: pwsh
+        run: |
+          $p=Join-Path $env:RUNNER_TEMP 'public-espeak-transfer-x64'
+          if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}
   arm64:
     needs: x64
     if: github.event.repository.visibility == 'public'
@@ -399,8 +437,46 @@ jobs:
               $relative=$_.FullName.Substring($data.Length+1).Replace([char]92,[char]47)
               Write-Host "FULLDATA $relative $($_.Length) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
             }
+            # Stage only public build outputs after all qualification checks have passed.
+            $transfer=Join-Path $env:RUNNER_TEMP ("public-espeak-transfer-"+$arch)
+            if(Test-Path -LiteralPath $transfer){throw 'Transfer directory already exists'}
+            New-Item -ItemType Directory -Path $transfer | Out-Null
+            if(@(Get-ChildItem -LiteralPath $data -Recurse -Force | Where-Object {($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0}).Count -ne 0){throw 'Unexpected public data link'}
+            Copy-Item -LiteralPath $dll[0].FullName -Destination (Join-Path $transfer 'espeak-ng.dll')
+            Copy-Item -LiteralPath $data -Destination (Join-Path $transfer 'espeak-ng-data') -Recurse
+            Copy-Item -LiteralPath (Join-Path $src 'COPYING') -Destination (Join-Path $transfer 'COPYING')
+            Copy-Item -LiteralPath $deps -Destination (Join-Path $transfer 'deps-build-only.cmake')
+            Copy-Item -LiteralPath $shim -Destination (Join-Path $transfer 'msvc-feature-compat.h')
+            Copy-Item -LiteralPath $cmakeTop -Destination (Join-Path $transfer 'CMakeLists-build-probe.txt')
+            Copy-Item -LiteralPath $probeSource -Destination (Join-Path $transfer 'public-direct-probe.c')
+            # Retain corresponding exact upstream source once, not redundant copies.
+            if($arch -eq 'x64'){
+              Run-Native $git @('-C',$src,'archive','--format=zip',("--output="+(Join-Path $transfer 'espeak-ng-1.52.0-original-source.zip')),$commit)
+            }
+            $fileRows=@(Get-ChildItem -LiteralPath $transfer -Recurse -Force -File | Sort-Object FullName | ForEach-Object {
+              [ordered]@{path=$_.FullName.Substring($transfer.Length+1).Replace([char]92,[char]47);bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+            })
+            [long]$total=0;foreach($row in $fileRows){$total+=[long]$row.bytes}
+            if($fileRows.Count -gt 600 -or $total -gt 64MB){throw 'Public transfer exceeds bounded scope'}
+            $manifest=[ordered]@{format=1;architecture=$arch;upstreamCommit=$commit;upstreamTree=$tree;workflowCommit=$env:GITHUB_SHA;visualStudio=$instances[0].installationVersion;files=$fileRows}
+            [IO.File]::WriteAllText((Join-Path $transfer 'PUBLIC_BUILD_MANIFEST.json'),($manifest|ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false))
+            Write-Host "PUBLIC_TRANSFER bytes=$total files=$($fileRows.Count) manifest=$((Get-FileHash (Join-Path $transfer 'PUBLIC_BUILD_MANIFEST.json') -Algorithm SHA256).Hash.ToLowerInvariant())"
             Write-Host "PASS_PUBLIC_ORIGINAL_ESPEAK $arch no_audio_dependencies repeatable_phonemes"
           } finally {
             Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
             if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
           }
+      - name: Temporary public-only binary and corresponding source transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-espeak-152-arm64
+          path: ${{ runner.temp }}/public-espeak-transfer-arm64
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 6
+      - name: Remove exact disposable transfer directory
+        if: always()
+        shell: pwsh
+        run: |
+          $p=Join-Path $env:RUNNER_TEMP 'public-espeak-transfer-arm64'
+          if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}
