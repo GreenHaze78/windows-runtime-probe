@@ -36,14 +36,30 @@ jobs:
             'public-pins.json' = 'a2fb0131324d6b4e4e0bb9504589fc16dc233a3903573f21331e3fd156eb2a0a'
             'public_nlp_demo.py' = 'e09075ef21e527f2a18d6aee506bc2d5d48d9071f634071d9be6cdc34f82e5e2'
             'sealed_tree.py' = 'dccb1c61d7311755e3583f70f02623caa594f13993ccb6cf13ec539ddbf99fcb'
-            'stage-public-nlp.ps1' = 'd05c5380b7bfa4f899a92816d6949ea5174fe89ac1aa55b600c45ecd719aead6'
+            'stage-public-nlp.ps1' = 'd1ffc27600a20571f4c313fa1402836cb7398d5ee93b805b170aad48d15e96ae'
             'stage_crates.py' = '7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78'
+            'export_qualified_core.py' = 'aa510bbf954b13c991cb81d60f1bde0b14a4a5d02075e9727b96f3c29fdc8793'
             'stage_public_nlp.py' = 'dbca43b33a99bef5b3e8d0042903b0ab8b0f8c4ed1e8bbb84eb4cb742c60436d'
           }
           foreach($name in $expected.Keys) {
             if((Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected[$name]) {throw 'Exact public test source digest mismatch'}
           }
           & ./stage-public-nlp.ps1
+      - name: Temporary exact public-only qualification transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-pydantic-core-x64
+          path: ${{ runner.temp }}/public-pydantic-transfer-x64
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 6
+      - name: Remove exact temporary transfer directory
+        if: always()
+        shell: pwsh
+        run: |
+          $p=Join-Path $env:RUNNER_TEMP 'public-pydantic-transfer-x64'
+          if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}
+
   arm64:
     if: always() && github.event.repository.visibility == 'public'
     needs: x64
@@ -73,11 +89,27 @@ jobs:
             'public-pins.json' = 'a2fb0131324d6b4e4e0bb9504589fc16dc233a3903573f21331e3fd156eb2a0a'
             'public_nlp_demo.py' = 'e09075ef21e527f2a18d6aee506bc2d5d48d9071f634071d9be6cdc34f82e5e2'
             'sealed_tree.py' = 'dccb1c61d7311755e3583f70f02623caa594f13993ccb6cf13ec539ddbf99fcb'
-            'stage-public-nlp.ps1' = 'd05c5380b7bfa4f899a92816d6949ea5174fe89ac1aa55b600c45ecd719aead6'
+            'stage-public-nlp.ps1' = 'd1ffc27600a20571f4c313fa1402836cb7398d5ee93b805b170aad48d15e96ae'
             'stage_crates.py' = '7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78'
+            'export_qualified_core.py' = 'aa510bbf954b13c991cb81d60f1bde0b14a4a5d02075e9727b96f3c29fdc8793'
             'stage_public_nlp.py' = 'dbca43b33a99bef5b3e8d0042903b0ab8b0f8c4ed1e8bbb84eb4cb742c60436d'
           }
           foreach($name in $expected.Keys) {
             if((Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected[$name]) {throw 'Exact public test source digest mismatch'}
           }
           & ./stage-public-nlp.ps1
+      - name: Temporary exact public-only qualification transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-pydantic-core-arm64
+          path: ${{ runner.temp }}/public-pydantic-transfer-arm64
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 6
+      - name: Remove exact temporary transfer directory
+        if: always()
+        shell: pwsh
+        run: |
+          $p=Join-Path $env:RUNNER_TEMP 'public-pydantic-transfer-arm64'
+          if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}
+

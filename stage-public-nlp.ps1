@@ -171,6 +171,15 @@ try {
     if($free -lt 8GB){throw 'Resource floor before confined child'}
     & $exe -I -S -B (Join-Path $PSScriptRoot 'outer_job.py') $stage $result.manifest_sha256
     if($LASTEXITCODE -ne 0){throw 'Confined public NLP qualification failed'}
+    # Only after successful confined qualification: bounded public-only transfer.
+    $transfer=Join-Path $env:RUNNER_TEMP ('public-pydantic-transfer-'+$arch)
+    if(Test-Path -LiteralPath $transfer){throw 'Temporary transfer location exists'}
+    $null=New-Item -ItemType Directory -Path $transfer
+    $output=Join-Path $transfer ('public-pydantic-core-'+$arch+'.zip')
+    & $exe -I -S -B (Join-Path $PSScriptRoot 'export_qualified_core.py') $stage $PSScriptRoot $arch $output
+    if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $output -PathType Leaf)){throw 'Public transfer export failed'}
+    if((Get-Item -LiteralPath $output).Length -gt 16MB){throw 'Public transfer exceeds authorization ceiling'}
+    Write-Host ('PUBLIC_TRANSFER_SHA256 '+(Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()+' '+(Get-Item -LiteralPath $output).Length)
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
