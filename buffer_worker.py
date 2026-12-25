@@ -185,7 +185,8 @@ def main(root, arch, prompt, sections, print, identity_check):
                 try:
                     seq = create('OgaCreateSequences','OgaDestroySequences')
                     template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
-                    messages = json.dumps([{'role':'system','content':'Solve each question independently. First give a short calculation, logical check or factual justification. Then put the requested answer alone on the last line prefixed FINAL:. Do not repeat the question. If uncertain, write FINAL: unknown.'},{'role':'user','content':prompt+' For this evaluation, briefly verify your answer, then use FINAL: followed by the requested answer on the last line.'}]).encode('utf-8')
+                    policy = "Solve the problem. Give only the numeric answer, or NONE if information is missing." if case_index % 2 == 0 else "Translate only the user's quantitative problem into one exact arithmetic expression. Output only an expression of numbers, + - * / and parentheses. Do not calculate the result; the local calculator will. If information is missing, output NONE."
+                    messages = json.dumps([{'role':'system','content':policy},{'role':'user','content':prompt}]).encode('utf-8')
                     token_start=time.perf_counter()
                     formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
                     check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
@@ -194,7 +195,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                     if not (0 < n <= 512):
                         raise RuntimeError('unexpected input token count')
                     parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
-                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+64)))
+                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+48)))
                     check(b('OgaGeneratorParamsSetSearchBool',P,P,C.c_char_p,C.c_bool)(parms,b'do_sample',False))
                     gen = create('OgaCreateGenerator','OgaDestroyGenerator',(P,model),(P,parms))
                     start = time.perf_counter()
@@ -204,7 +205,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                     count_fn = b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
                     get_data = b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
                     first = None
-                    for _ in range(64):
+                    for _ in range(48):
                         if done(gen):
                             break
                         check(next_token(gen))
@@ -212,7 +213,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                             first = time.perf_counter() - start
                     elapsed = time.perf_counter()-start
                     total = count_fn(gen,0)
-                    if not (n < total <= n+64):
+                    if not (n < total <= n+48):
                         raise RuntimeError('unexpected generated token count')
                     data = get_data(gen,0)
                     if not data:
@@ -231,7 +232,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                         'tokens':total-n,'input_tokens':n,'load_seconds':model_load,'tokenize_seconds':tokenize_seconds,
                         'tokens_per_second_including_prefill':(total-n)/elapsed,
                         'first_token_seconds':first,'generation_seconds':elapsed,
-                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':(total-n)==64,'case_index':case_index}),flush=True)
+                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':(total-n)==48,'case_index':case_index}),flush=True)
                 finally:
                     # Each case has a fresh independent sequence, parameters
                     # and generator. Do not reuse context or KV between cases.
