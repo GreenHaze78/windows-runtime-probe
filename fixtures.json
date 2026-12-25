@@ -16,5 +16,47 @@
     "expected": "please open the window",
     "sha256": "8eefd749dad75731ddb128a7073decd4095f419f4282ed6a122d72e71012fa71",
     "bytes": 58284
+  },
+  {
+    "file": "fixture-4.b64",
+    "expected": "the weather is nice today",
+    "sha256": "7160c3d5ea2042986fb3460cbed05d773d789dac8cdee269b6d17b68c0a9ebb0",
+    "bytes": 60364
+  },
+  {
+    "file": "fixture-5.b64",
+    "expected": "please set a timer for five minutes",
+    "sha256": "57f90c5ac0340be1d7410bdc1b15806261760e7b67316b86d76e9a8ae20d6805",
+    "bytes": 73324
+  },
+  {
+    "file": "fixture-6.b64",
+    "expected": "the computer is connected to the network",
+    "sha256": "d1a2322e9bbd5f41a2247930493b1b121fc39f05ed55a15965f807cf3e51aa8b",
+    "bytes": 73964
+  },
+  {
+    "file": "fixture-7.b64",
+    "expected": "the server uses a secure connection",
+    "sha256": "7ed23c00a204a794a574b290aa5acfb0d5279bc1ae3aef8b71ebf926d0f2ecf7",
+    "bytes": 80684
+  },
+  {
+    "file": "fixture-8.b64",
+    "expected": "check the address and subnet mask",
+    "sha256": "1c7f7f48952e36c2492dc3dc8c4dcccb3f78f0bd846b544bb52354c8cfd9beda",
+    "bytes": 71724
+  },
+  {
+    "file": "fixture-9.b64",
+    "expected": "save the file before closing the program",
+    "sha256": "016f70e6ff6dcc7a3cfacdca628479d05e0d34791815e8707209a796024776d1",
+    "bytes": 91084
+  },
+  {
+    "file": "fixture-10.b64",
+    "expected": "we can review this answer tomorrow",
+    "sha256": "0e10506a988a223fab6c05bdc8649f14d92a7e0ccb2f0943b0bb71b5bcb4aa13",
+    "bytes": 76364
   }
 ]

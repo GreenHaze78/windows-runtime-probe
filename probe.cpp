@@ -1,13 +1,12 @@
-// Generic public Windows SAPI test. No private data, host policy changes,
-// default recognizer, microphone, network use, or installation.
+// Generic public offline ASR qualification only; no private data or policy changes.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
-#include <sapi.h>
-#include <sphelper.h>
-#include <shlwapi.h>
+#include "whisper.h"
+#include <psapi.h>
+#include <cctype>
 #include <userenv.h>
 #include <aclapi.h>
 #include <sddl.h>
@@ -30,10 +29,10 @@ void ok(bool b,const char* s){if(!b)throw std::runtime_error(std::string(s)+" wi
 void hr(HRESULT h,const char* s){if(FAILED(h)){char a[120];std::snprintf(a,sizeof(a),"%s HRESULT=0x%08lx",s,(unsigned long)h);throw std::runtime_error(a);}}
 struct Handle{HANDLE h{};Handle()=default;explicit Handle(HANDLE x):h(x){};~Handle(){close();} Handle(const Handle&)=delete;Handle&operator=(const Handle&)=delete;
  void close(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);h=nullptr;} operator HANDLE()const{return h;}};
-template<class T> struct Com{T* p{};~Com(){if(p)p->Release();} T* operator->()const{return p;} T** out(){return &p;} operator T*()const{return p;}};
+
 std::wstring exe_path(){wchar_t b[1024];DWORD n=GetModuleFileNameW(nullptr,b,1024);ok(n>0&&n<1024,"exe path");return {b,n};}
 std::wstring win_path(){wchar_t b[1024];UINT n=GetWindowsDirectoryW(b,1024);ok(n>0&&n<1024,"Windows path");return {b,n};}
-std::wstring engine_path(){return win_path()+L"\\System32\\Speech\\Engines\\SR\\spsreng.dll";}
+
 std::string utf8(const std::wstring& s){
  if(s.size()>900)throw std::runtime_error("bounded transcript refused");
  int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s.data(),(int)s.size(),nullptr,0,nullptr,nullptr);
@@ -103,85 +102,87 @@ std::vector<unsigned char> read_wav(const std::wstring& path){
  ok(!memcmp(b.data(),"RIFF",4)&&u32(4)==b.size()-8&&!memcmp(b.data()+8,"WAVEfmt ",8)&&u32(16)==16&&u16(20)==1&&u16(22)==1&&u32(24)==16000&&u32(28)==32000&&u16(32)==2&&u16(34)==16&&!memcmp(b.data()+36,"data",4)&&u32(40)==b.size()-44&&b.size()%2==0,"canonical PCM WAV");
  return std::vector<unsigned char>(b.begin()+44,b.end());
 }
-void engine_identity(const std::array<DWORD,5>& expected){
- HMODULE h=GetModuleHandleW(L"spsreng.dll");ok(h!=nullptr,"loaded native engine not found");
- wchar_t b[1024];DWORD n=GetModuleFileNameW(h,b,1024);ok(n>0&&n<1024,"loaded engine path");
- ok(CompareStringOrdinal(b,-1,engine_path().c_str(),-1,TRUE)==CSTR_EQUAL,"unexpected SAPI engine location");
- Handle actual(read_held(b));ok(file_id(info(actual))==expected,"loaded SAPI identity differs");
-}
-std::wstring recognize(const std::vector<unsigned char>& pcm,const std::array<DWORD,5>& expected,float& confidence,bool& ended,bool& noSpeech){
- const wchar_t* tokenId=L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Recognizers\\Tokens\\MS-1033-80-DESK";
- Com<ISpObjectToken> token;hr(CoCreateInstance(CLSID_SpObjectToken,nullptr,CLSCTX_INPROC_SERVER,IID_ISpObjectToken,(void**)token.out()),"create object token");
- hr(token->SetId(nullptr,tokenId,FALSE),"bind exact existing token");BOOL lang=FALSE;hr(token->MatchesAttributes(L"Language=409",&lang),"token language");
- ok(lang==TRUE,"not en-US token");
- Com<IStream> mem;mem.p=SHCreateMemStream(pcm.data(),(UINT)pcm.size());ok(mem.p!=nullptr,"memory PCM stream");
- Com<ISpStream> stream;hr(CoCreateInstance(CLSID_SpStream,nullptr,CLSCTX_INPROC_SERVER,IID_ISpStream,(void**)stream.out()),"create stream");
- WAVEFORMATEX fmt{};fmt.wFormatTag=WAVE_FORMAT_PCM;fmt.nChannels=1;fmt.nSamplesPerSec=16000;fmt.nAvgBytesPerSec=32000;fmt.nBlockAlign=2;fmt.wBitsPerSample=16;
- hr(stream->SetBaseStream(mem,SPDFID_WaveFormatEx,&fmt),"bind memory WAV");
- Com<ISpRecognizer> reco;Com<ISpRecoContext> ctx;Com<ISpRecoGrammar> grammar;
- hr(CoCreateInstance(CLSID_SpInprocRecognizer,nullptr,CLSCTX_INPROC_SERVER,IID_ISpRecognizer,(void**)reco.out()),"create inproc recognizer");
- ok(reco->IsSharedInstance()==S_FALSE,"shared recognizer refused");
- struct Stop{ISpRecognizer* r;ISpRecoGrammar* g{};~Stop(){if(r)r->SetRecoState(SPRST_INACTIVE_WITH_PURGE);if(g){g->SetDictationState(SPRS_INACTIVE);g->UnloadDictation();}}} stop{reco};
- hr(reco->SetRecoState(SPRST_INACTIVE),"inactive state");
- hr(reco->SetRecognizer(token),"bind existing exact recognizer");engine_identity(expected);
- hr(reco->SetInput(stream,FALSE),"set memory input");
- hr(reco->CreateRecoContext(ctx.out()),"recognition context");
- hr(ctx->SetNotifyWin32Event(),"notify event");
- ULONGLONG mask=SPFEI(SPEI_START_SR_STREAM)|SPFEI(SPEI_END_SR_STREAM)|SPFEI(SPEI_RECOGNITION)|SPFEI(SPEI_FALSE_RECOGNITION);
- hr(ctx->SetInterest(mask,mask),"event interests");
- hr(ctx->SetAudioOptions(SPAO_NONE,nullptr,nullptr),"disable retained audio");
- hr(ctx->CreateGrammar(1,grammar.out()),"dictation grammar");stop.g=grammar;
- hr(grammar->LoadDictation(nullptr,SPLO_STATIC),"load local dictation");
- hr(grammar->SetDictationState(SPRS_ACTIVE),"activate exact grammar");
- hr(reco->SetRecoState(SPRST_ACTIVE),"activate inproc memory stream");
- std::wstring out;confidence=1.0f;ended=false;noSpeech=false;ULONG streamNo=0;ULONGLONG deadline=GetTickCount64()+15000;
- for(unsigned i=0;i<256 && GetTickCount64()<deadline;i++){
-  hr(ctx->WaitForNotifyEvent(100),"wait");
-  SPEVENT ev{};ULONG got=0;hr(ctx->GetEvents(1,&ev,&got),"get events");
-  if(!got)continue;ok(got==1,"event count");
-  struct E{SPEVENT*e;~E(){SpClearEvent(e);}} event{&ev};
-  if(!streamNo){ok(ev.eEventId==SPEI_START_SR_STREAM&&ev.ulStreamNum>0,"start stream required");streamNo=ev.ulStreamNum;continue;}
-  ok(ev.ulStreamNum==streamNo,"stream changed");
-  if(ev.eEventId==SPEI_END_SR_STREAM){ended=true;break;}
-  if(ev.eEventId==SPEI_FALSE_RECOGNITION){noSpeech=true;continue;}
-  if(ev.eEventId!=SPEI_RECOGNITION)throw std::runtime_error("unexpected event");
-  ok(ev.elParamType==SPET_LPARAM_IS_OBJECT&&ev.lParam,"recognition object");
-  auto r=reinterpret_cast<ISpRecoResult*>(ev.lParam);
-  SPPHRASE* phrase=nullptr;wchar_t* text=nullptr;
-  hr(r->GetPhrase(&phrase),"phrase");
-  struct Free{void*p;~Free(){if(p)CoTaskMemFree(p);}} fp{phrase};
-  ok(phrase&&phrase->cbSize>=sizeof(SPPHRASE)&&phrase->LangID==0x409&&phrase->Rule.ulCountOfElements<=900,"valid en-US phrase");
-  float score=phrase->Rule.SREngineConfidence;ok(std::isfinite(score),"finite engine confidence");
-  BYTE attr=0;hr(r->GetText(0,SP_GETWHOLEPHRASE,TRUE,&text,&attr),"recognition text");
-  Free ft{text};ok(text!=nullptr,"text available");size_t length=wcsnlen_s(text,901);ok(length<=900,"bounded text");
-  if(!out.empty())out.push_back(L' ');out.append(text,length);ok(out.size()<=900,"bounded transcript aggregate");
-  confidence=std::min(confidence,score);
+
+constexpr DWORD MODEL_BYTES=147964211;
+struct WarmModel {
+ std::vector<unsigned char> bytes;
+ whisper_context *ctx=nullptr;
+ ~WarmModel(){if(ctx)whisper_free(ctx);}
+};
+void quiet_log(enum ggml_log_level,const char*,void*) {}
+std::string transcript(whisper_context*ctx,const std::vector<unsigned char>& raw,float& probability){
+ std::vector<float> samples(raw.size()/2);
+ for(size_t i=0;i<samples.size();++i){int16_t s;memcpy(&s,raw.data()+2*i,2);samples[i]=float(s)/32768.0f;}
+ auto params=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+ params.n_threads=2;params.language="en";params.detect_language=false;params.translate=false;
+ params.no_context=true;params.no_timestamps=true;params.single_segment=true;
+ params.print_realtime=false;params.print_progress=false;params.print_timestamps=false;params.print_special=false;
+ params.temperature=0.0f;params.temperature_inc=0.0f;params.suppress_blank=true;params.suppress_nst=true;
+ params.max_tokens=128;params.greedy.best_of=1;
+ if(whisper_full(ctx,params,samples.data(),int(samples.size()))!=0)throw std::runtime_error("native recognition failed");
+ const int count=whisper_full_n_segments(ctx);ok(count>=0&&count<=16,"bounded segment count");
+ std::string result;float sum=0;unsigned tokens=0;
+ for(int i=0;i<count;i++){
+  const char*t=whisper_full_get_segment_text(ctx,i);
+  if(!t)throw std::runtime_error("No bounded segment text");
+  size_t n=strnlen_s(t,900);ok(n<900&&result.size()+n<=900,"bounded transcript");
+  result.append(t,n);
+  int k=whisper_full_n_tokens(ctx,i);ok(k>=0&&k<=128,"bounded token count");
+  for(int j=0;j<k;j++){float q=whisper_full_get_token_p(ctx,i,j);ok(std::isfinite(q)&&q>=0&&q<=1,"finite token confidence");sum+=q;tokens++;}
  }
- engine_identity(expected);ok(ended,"recognition stream end unconfirmed");
- hr(reco->SetRecoState(SPRST_INACTIVE_WITH_PURGE),"purge recognizer");
- hr(grammar->SetDictationState(SPRS_INACTIVE),"disable grammar");hr(grammar->UnloadDictation(),"unload grammar");stop.g=nullptr;stop.r=nullptr;
- hr(stream->Close(),"close memory stream");
- if(noSpeech)return L"";return out;
+ for(char&c:result)if((unsigned char)c<32)c=' ';
+ probability=tokens?sum/tokens:0;
+ return result;
 }
-int child(const fs::path& root,const std::array<DWORD,5>& engine,const std::wstring& ip){
+std::string normal(const std::string&text){
+ // Predeclared word normalization: lowercase, digits 0-9, literal plus
+ // and punctuation only. No substitution of misrecognized words.
+ std::string s;
+ const char* nums[]{"zero","one","two","three","four","five","six","seven","eight","nine"};
+ for(unsigned char c:text){
+  if(c>='0'&&c<='9')s+=" "+std::string(nums[c-'0'])+" ";
+  else if(c=='+')s+=" plus ";
+  else if(c<128&&std::isalpha(c))s.push_back((char)std::tolower(c));
+  else s.push_back(' ');
+ }
+ std::string out;for(char c:s){if(c!=' '||(!out.empty()&&out.back()!=' '))out+=c;}
+ while(!out.empty()&&out.back()==' ')out.pop_back();return out;
+}
+std::vector<std::string> words(const std::string&s){
+ std::vector<std::string> w;size_t a=0;while(a<s.size()){size_t b=s.find(' ',a);if(b==std::string::npos)b=s.size();w.push_back(s.substr(a,b-a));a=b+1;}return w;
+}
+unsigned edits(const std::string&a,const std::string&b){
+ auto x=words(a),y=words(b);std::vector<unsigned> d(y.size()+1);for(unsigned j=0;j<d.size();j++)d[j]=j;
+ for(unsigned i=1;i<=x.size();i++){unsigned prev=d[0];d[0]=i;for(unsigned j=1;j<=y.size();j++){unsigned t=d[j];d[j]=std::min({d[j]+1,d[j-1]+1,prev+(x[i-1]!=y[j-1])});prev=t;}}return d.back();
+}
+int child(const fs::path&root,const std::array<DWORD,5>&expectedModel,const std::wstring&ip){
  ensure_native();token_check(GetCurrentProcess(),nullptr);BOOL member=FALSE;ok(IsProcessInJob(GetCurrentProcess(),nullptr,&member)&&member,"child in job");
  HANDLE bad=CreateFileW((root/L"not-granted.txt").c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
  if(bad!=INVALID_HANDLE_VALUE){CloseHandle(bad);throw std::runtime_error("non-granted test file readable");}
  ok(GetLastError()==ERROR_ACCESS_DENIED,"non-granted read denial");std::cout<<"PUBLIC_FILE_DENIED 5\n";network_denial(ip);
- hr(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED),"COM init");
- struct ComExit{~ComExit(){CoUninitialize();}} done;
- unsigned transcripts=0,exact=0;const std::array<std::wstring,3> expected{L"what is two plus two",L"what color is the sky",L"please open the window"};
- for(unsigned i=1;i<=3;i++){
-  auto wav=read_wav((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
-  float confidence=0;bool ended=false,noSpeech=false;
-  auto result=recognize(wav,engine,confidence,ended,noSpeech);
-  std::wstring lower=result;std::transform(lower.begin(),lower.end(),lower.begin(),[](wchar_t c){return (wchar_t)towlower(c);});
-  while(!lower.empty()&&(lower.back()==L'.'||lower.back()==L'?'||lower.back()==L'!'||lower.back()==L' '))lower.pop_back();
-  if(!result.empty())transcripts++;if(lower==expected[i-1])exact++;
-  std::cout<<"PUBLIC_SAPI_CASE "<<i<<" end="<<ended<<" noSpeech="<<noSpeech<<" rawConfidence="<<confidence<<" text="<<utf8(result)<<" exact="<<(lower==expected[i-1])<<"\n"<<std::flush;
+ Handle model(read_held((root/L"ggml-base.en.bin").wstring()));
+ ok(file_id(info(model))==expectedModel&&expectedModel[3]==0&&expectedModel[4]==MODEL_BYTES,"exact public model identity");
+ WarmModel m;m.bytes.resize(MODEL_BYTES);DWORD got=0;ok(ReadFile(model,m.bytes.data(),MODEL_BYTES,&got,nullptr)&&got==MODEL_BYTES,"exact model bytes");
+ whisper_log_set(quiet_log,nullptr);
+ auto cp=whisper_context_default_params();cp.use_gpu=false;cp.flash_attn=false;
+ ULONGLONG start=GetTickCount64();
+ m.ctx=whisper_init_from_buffer_with_params(m.bytes.data(),m.bytes.size(),cp);ok(m.ctx!=nullptr,"CPU model load");
+ std::cout<<"PUBLIC_WHISPER_MODEL_READY_MS "<<GetTickCount64()-start<<"\n"<<std::flush;
+ const std::array<std::string,10> expected{"what is two plus two","what color is the sky","please open the window","the weather is nice today","please set a timer for five minutes","the computer is connected to the network","the server uses a secure connection","check the address and subnet mask","save the file before closing the program","we can review this answer tomorrow"};
+ std::array<std::string,10> first{};unsigned totalEdits=0,totalWords=0,exact=0;
+ for(int pass=0;pass<2;++pass)for(unsigned i=1;i<=expected.size();i++){
+  auto raw=read_wav((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
+  float p=0;ULONGLONG began=GetTickCount64();auto result=transcript(m.ctx,raw,p);auto normalized=normal(result);
+  unsigned err=edits(expected[i-1],normalized);
+  if(pass==0){first[i-1]=result;totalEdits+=err;totalWords+=(unsigned)words(expected[i-1]).size();exact+=err==0;}
+  else ok(first[i-1]==result,"exact repeated independent decode on retained model");
+  std::cout<<"PUBLIC_WHISPER_CASE "<<i<<" pass="<<(pass+1)<<" ms="<<GetTickCount64()-began<<" tokenMean="<<p<<" edits="<<err<<" text="<<result<<"\n"<<std::flush;
  }
- std::cout<<"PUBLIC_SAPI_CLOSE transcripts="<<transcripts<<" exact="<<exact<<"\n"<<std::flush;
- return transcripts>0?0:3;
+ whisper_free(m.ctx);m.ctx=nullptr;
+ ok(file_id(info(model))==expectedModel,"model identity retained");
+ PROCESS_MEMORY_COUNTERS_EX pm{};pm.cb=sizeof(pm);ok(GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm),sizeof(pm)),"resource counters");
+ std::cout<<"PUBLIC_WHISPER_CLOSE exact="<<exact<<" words="<<totalWords<<" edits="<<totalEdits<<" peakWorking="<<pm.PeakWorkingSetSize<<" peakCommit="<<pm.PeakPagefileUsage<<"\n"<<std::flush;
+ return totalEdits*100<=totalWords*15&&exact>=7?0:3;
 }
 void grant(const std::wstring& path,PSID sid,DWORD access){
  PACL old=nullptr,newAcl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;
@@ -204,15 +205,16 @@ void drain(HANDLE h,const char* kind){
  std::cout<<std::flush;
 }
 int parent(){
- ensure_native();fs::path exe=exe_path(),root=exe.parent_path(),childExe=root/L"public-sapi-child.exe";
- const auto ip=parent_network_baseline();auto engine=engine_path();Handle engineLease(read_held(engine));auto eid=file_id(info(engineLease));
- std::wstring profile=L"PublicSapiProbe."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64());
- PSID sid=nullptr;hr(CreateAppContainerProfile(profile.c_str(),L"Public SAPI runtime probe",L"Disposable zero capability test",nullptr,0,&sid),"create temporary profile");
+ ensure_native();fs::path exe=exe_path(),root=exe.parent_path(),childExe=root/L"public-asr-child.exe";
+ const auto ip=parent_network_baseline();auto model=root/L"ggml-base.en.bin";Handle modelLease(read_held(model.wstring()));auto eid=file_id(info(modelLease));ok(eid[3]==0&&eid[4]==MODEL_BYTES,"model extent");
+ std::wstring profile=L"PublicOfflineAsrProbe."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64());
+ PSID sid=nullptr;hr(CreateAppContainerProfile(profile.c_str(),L"Public offline ASR probe",L"Disposable zero capability test",nullptr,0,&sid),"create temporary profile");
  struct Profile{std::wstring n;PSID s;~Profile(){if(s)FreeSid(s);if(!n.empty())DeleteAppContainerProfile(n.c_str());}} own{profile,sid};
  grant(root.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);grant(childExe.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);
- for(unsigned i=1;i<=3;i++)grant((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring(),sid,FILE_GENERIC_READ);
- Handle exeLease(read_held(childExe.wstring()));std::array<Handle,3> wavLeases;
- for(unsigned i=1;i<=3;i++)wavLeases[i-1].h=read_held((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
+ grant((root/L"ggml-base.en.bin").wstring(),sid,FILE_GENERIC_READ);
+ for(unsigned i=1;i<=10;i++)grant((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring(),sid,FILE_GENERIC_READ);
+ Handle exeLease(read_held(childExe.wstring()));std::array<Handle,10> wavLeases;
+ for(unsigned i=1;i<=10;i++)wavLeases[i-1].h=read_held((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
  Handle negative(read_held((root/L"not-granted.txt").wstring()));
  Handle job(CreateJobObjectW(nullptr,nullptr));ok(job.h!=nullptr,"create job");
  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};limit.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_ACTIVE_PROCESS|JOB_OBJECT_LIMIT_PROCESS_MEMORY;
@@ -238,12 +240,12 @@ int parent(){
   ok(AssignProcessToJobObject(job,process),"assign job");assigned=true;BOOL member=FALSE;ok(IsProcessInJob(process,job,&member)&&member,"job membership");token_check(process,sid);
   std::cout<<"PUBLIC_SUSPENDED_APP_CONTAINER_ZERO_CAPS_JOB_3GIB\n"<<std::flush;
   inRead.close();inWrite.close();outWrite.close();errWrite.close();ok(ResumeThread(thread)!=DWORD(-1),"resume");
-  DWORD wait=WaitForSingleObject(process,90000);if(wait!=WAIT_OBJECT_0){TerminateJobObject(job,9);WaitForSingleObject(process,10000);throw std::runtime_error("bounded child timeout");}
+  DWORD wait=WaitForSingleObject(process,240000);if(wait!=WAIT_OBJECT_0){TerminateJobObject(job,9);WaitForSingleObject(process,10000);throw std::runtime_error("bounded child timeout");}
   DWORD exit=0;ok(GetExitCodeProcess(process,&exit),"exit status");
   JOBOBJECT_BASIC_ACCOUNTING_INFORMATION stats{};ok(QueryInformationJobObject(job,JobObjectBasicAccountingInformation,&stats,sizeof(stats),nullptr),"accounting");
   ok(stats.ActiveProcesses==0&&stats.TotalProcesses==1,"no descendant");
   drain(outRead,"stdout");drain(errRead,"stderr");
-  std::cout<<"PUBLIC_SAPI_CHILD_EXIT "<<exit<<" active="<<stats.ActiveProcesses<<" total="<<stats.TotalProcesses<<"\n"<<std::flush;
+  std::cout<<"PUBLIC_ASR_CHILD_EXIT "<<exit<<" active="<<stats.ActiveProcesses<<" total="<<stats.TotalProcesses<<"\n"<<std::flush;
   process.close();thread.close();job.close();hr(DeleteAppContainerProfile(profile.c_str()),"delete exact temporary profile");own.n.clear();
   std::cout<<"PUBLIC_PROFILE_CLEANED\n"<<std::flush;
   return exit==0?0:4;
@@ -253,4 +255,4 @@ int wmain(int argc,wchar_t**argv){try{
  if(argc==1)return parent();
  if(argc==8&&wcscmp(argv[1],L"--child")==0){std::array<DWORD,5> e{};for(unsigned i=0;i<5;i++)e[i]=std::stoul(argv[i+3]);return child(fs::path(exe_path()).parent_path(),e,argv[2]);}
  throw std::runtime_error("usage refused");
- }catch(const std::exception& e){std::cerr<<"PUBLIC_SAPI_FAILURE "<<e.what()<<"\n"<<std::flush;return 5;}}
+ }catch(const std::exception& e){std::cerr<<"PUBLIC_ASR_FAILURE "<<e.what()<<"\n"<<std::flush;return 5;}}

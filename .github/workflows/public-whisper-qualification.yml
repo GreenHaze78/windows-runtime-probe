@@ -1,0 +1,81 @@
+name: Public offline Whisper native CPU qualification
+on:
+  push:
+    branches: [public-whisper-qualification]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact generic source then build and qualify contained native recognizer
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: x64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $pins = @{
+            'CMakeLists.txt' = '1b6b0154b69a1e1b5d134ac24ad4fb257a2abf5d7bd263a3ce0d2a2c866ad822'
+            'fixture-1.b64' = '1cebf3244ffe936219fa1e9e09a4a25ed55c9cc98d2211cf1930856909d84611'
+            'fixture-10.b64' = 'c006d1dc5576c457125c6f5005551c7140dd0286c67ac804e19e0c8b0c44d43e'
+            'fixture-2.b64' = '88d7961d42fdfb4ec32ffc2038b8362b98e88d200119b0ee504078b7976f3809'
+            'fixture-3.b64' = 'fc4a9f336c5b162e021f434eb44a6f87938deb6a088bf1ee0a36e8fa9754c152'
+            'fixture-4.b64' = '08a678d16c927ae1ce2e78ccd384b488b95c32485d283551ee950465084a609a'
+            'fixture-5.b64' = '42cc5d661f26d388b7c1c97490340522352fa41e761bd86fed4d930321349a44'
+            'fixture-6.b64' = '93629052b0f0efc1c269235fa7da88baaee16bedade2d3a6d5dd8fb62c8b93d8'
+            'fixture-7.b64' = '943a4b42221562ba57cc6f9c5abf28802267a42fb3448c07caf20ace191b9cbb'
+            'fixture-8.b64' = 'a67c0677d77d7dce8e7495a89294fe6ddbb57c22e479c434e9d8e25c1729b72e'
+            'fixture-9.b64' = 'e976bb70e1540cfebdada86503a8c712daaa9c9d5f9acdd161347229cead2b7f'
+            'fixtures.json' = '4717b8121120aeaba7aeb2925624e9a749c186b6d46a7ed4683770a963b4c666'
+            'probe.cpp' = '4ad063a272b8dc30f9a0706b52890ef37f3bb3b4f5983fcf11f5cedc20e00c7b'
+            'stage-and-test.ps1' = 'f23d643b93f560512d804de4181953e97de9a6d8a7c44b0f5ce4a3f2ced636fe'
+          }
+          foreach($n in $pins.Keys) {
+            if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]) {throw 'Exact generic source mismatch'}
+          }
+          & ./stage-and-test.ps1
+  arm64:
+    if: always() && github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact generic source then build and qualify contained native recognizer
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: arm64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $pins = @{
+            'CMakeLists.txt' = '1b6b0154b69a1e1b5d134ac24ad4fb257a2abf5d7bd263a3ce0d2a2c866ad822'
+            'fixture-1.b64' = '1cebf3244ffe936219fa1e9e09a4a25ed55c9cc98d2211cf1930856909d84611'
+            'fixture-10.b64' = 'c006d1dc5576c457125c6f5005551c7140dd0286c67ac804e19e0c8b0c44d43e'
+            'fixture-2.b64' = '88d7961d42fdfb4ec32ffc2038b8362b98e88d200119b0ee504078b7976f3809'
+            'fixture-3.b64' = 'fc4a9f336c5b162e021f434eb44a6f87938deb6a088bf1ee0a36e8fa9754c152'
+            'fixture-4.b64' = '08a678d16c927ae1ce2e78ccd384b488b95c32485d283551ee950465084a609a'
+            'fixture-5.b64' = '42cc5d661f26d388b7c1c97490340522352fa41e761bd86fed4d930321349a44'
+            'fixture-6.b64' = '93629052b0f0efc1c269235fa7da88baaee16bedade2d3a6d5dd8fb62c8b93d8'
+            'fixture-7.b64' = '943a4b42221562ba57cc6f9c5abf28802267a42fb3448c07caf20ace191b9cbb'
+            'fixture-8.b64' = 'a67c0677d77d7dce8e7495a89294fe6ddbb57c22e479c434e9d8e25c1729b72e'
+            'fixture-9.b64' = 'e976bb70e1540cfebdada86503a8c712daaa9c9d5f9acdd161347229cead2b7f'
+            'fixtures.json' = '4717b8121120aeaba7aeb2925624e9a749c186b6d46a7ed4683770a963b4c666'
+            'probe.cpp' = '4ad063a272b8dc30f9a0706b52890ef37f3bb3b4f5983fcf11f5cedc20e00c7b'
+            'stage-and-test.ps1' = 'f23d643b93f560512d804de4181953e97de9a6d8a7c44b0f5ce4a3f2ced636fe'
+          }
+          foreach($n in $pins.Keys) {
+            if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]) {throw 'Exact generic source mismatch'}
+          }
+          & ./stage-and-test.ps1

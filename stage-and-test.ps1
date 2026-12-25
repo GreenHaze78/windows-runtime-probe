@@ -8,7 +8,7 @@ $expected=if($arch -eq 'x64'){'X64'}else{'Arm64'}
 if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $expected -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ne $expected -or $env:RUNNER_OS -ne 'Windows'){throw 'Only exact native Windows runner'}
 $os=Get-CimInstance Win32_OperatingSystem
 $disk=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
-if(([int64]$os.FreePhysicalMemory*1024) -lt 8GB -or $disk.AvailableFreeSpace -lt 4GB){throw 'Resource floor not met'}
+if(([int64]$os.FreePhysicalMemory*1024) -lt 8GB -or $disk.AvailableFreeSpace -lt 6GB){throw 'Resource floor not met'}
 function Verify-PE([string]$p,[bool]$hardened=$false){
  $f=[IO.File]::OpenRead($p);$br=[IO.BinaryReader]::new($f)
  try{
@@ -28,31 +28,6 @@ function Verify-MS([string]$p){
  Write-Host "PUBLIC_MICROSOFT_PUBLISHER_OK $p $($sig.SignerCertificate.Thumbprint)"
 }
 function Run-Native([string]$p,[string[]]$a){& $p @a;if($LASTEXITCODE -ne 0){throw "Native exit $LASTEXITCODE from $p"}}
-$reg=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
-try{
- $t=$reg.OpenSubKey('SOFTWARE\Microsoft\Speech\Recognizers\Tokens\MS-1033-80-DESK',$false)
- if(!$t){throw 'Exact desktop speech token missing'}
- try{
-  $a=$t.OpenSubKey('Attributes',$false)
-  try{if(!$a -or [string]$a.GetValue('Language','') -notmatch '(^|;)0*409($|;)'){throw 'Exact en-US token missing'}}finally{if($a){$a.Dispose()}}
-  $clsid=[string]$t.GetValue('CLSID','')
-  if($clsid -ne '{DAC9F469-0C67-4643-9258-87EC128C5941}'){throw 'Exact native engine CLSID changed'}
- }finally{$t.Dispose()}
- foreach($class in @($clsid,'{EF411752-3736-4CB4-9C8C-8EF4CCB58EFE}','{715D9C59-4442-11D2-9605-00C04F8EE628}','{41B89B6B-9399-11D2-9623-00C04F8EE628}')){
-  $k=$reg.OpenSubKey("SOFTWARE\Classes\CLSID\$class\InprocServer32",$false)
-  if(!$k){throw "Exact inproc COM registration absent: $class"}
-  try{$p=[Environment]::ExpandEnvironmentVariables([string]$k.GetValue('','')).Trim('"')}finally{$k.Dispose()}
-  if(![IO.Path]::IsPathFullyQualified($p) -or !(Test-Path -LiteralPath $p -PathType Leaf)){throw 'Unexpected inproc image path'}
-  $p=[IO.Path]::GetFullPath($p)
-  if(!$p.StartsWith($env:WINDIR+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected non-system COM DLL'}
-  Verify-MS $p;Verify-PE $p
-  if($class -eq $clsid){
-   if($p -ne (Join-Path $env:WINDIR 'System32\Speech\Engines\SR\spsreng.dll')){throw 'Exact engine path changed'}
-   $pin=if($arch -eq 'x64'){'e95578c47787959d5655a32a36d116e730be158829baf691cec2eb227064e551'}else{'330fe12dd94087d42d2bd98542ee3c8b80943c87d4273d94a5959b410ee9da0e'}
-   if((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin){throw 'Exact independently inventoried engine hash changed'}
-  }
- }
-}finally{$reg.Dispose()}
 # Existing installed toolchain only; no package manager or CMake fetch.
 $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 Verify-MS $vswhere
@@ -67,22 +42,67 @@ if(!$nativeTools -or !$nativeTools.Where({$_.Name -eq 'cl.exe'}).Count -or !$nat
 foreach($f in $nativeTools){Verify-MS $f.FullName}
 $cmake=(Get-Command cmake.exe -CommandType Application|Select-Object -First 1).Source
 $dumpbin=@($nativeTools|Where-Object {$_.Name -eq 'dumpbin.exe'}|Select-Object -First 1)
-$base=Join-Path $env:RUNNER_TEMP ('public-sapi-'+[guid]::NewGuid().ToString('N'))
+$base=Join-Path $env:RUNNER_TEMP ('public-asr-'+[guid]::NewGuid().ToString('N'))
 $build=Join-Path $base 'build'
 $test=Join-Path $base 'test'
 New-Item -ItemType Directory -Path $base,$build,$test|Out-Null
 try {
+
+ $source=Join-Path $base 'source'
+ $ref='96ec4d9823e9d0211944172da35f9f29134af990'
+ $git=(Get-Command git.exe -CommandType Application|Select-Object -First 1).Source
+ $meta=Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/commits/$ref" -Headers @{'User-Agent'='generic-public-asr-qualification';'Accept'='application/vnd.github+json'} -TimeoutSec 30
+ if($meta.sha -ne $ref -or $meta.commit.verification.verified -ne $true -or $meta.commit.verification.reason -ne 'valid' -or $meta.commit.tree.sha -notmatch '^[a-f0-9]{40}$'){throw 'Exact verified upstream commit absent'}
+ Write-Host "PUBLIC_SOURCE_VERIFIED $ref tree=$($meta.commit.tree.sha)"
+ Run-Native $git @('-c','core.autocrlf=false','init',$source)
+ Run-Native $git @('-C',$source,'-c','core.autocrlf=false','-c','protocol.file.allow=never','-c','protocol.ext.allow=never','fetch','--no-tags','--depth=1','https://github.com/ggml-org/whisper.cpp.git',$ref)
+ Run-Native $git @('-C',$source,'fsck','--full','--strict')
+ $tree=(& $git -C $source rev-parse 'FETCH_HEAD^{tree}').Trim()
+ if($LASTEXITCODE -ne 0 -or $tree -ne $meta.commit.tree.sha){throw 'Verified upstream tree differs'}
+ $rows=@(& $git -C $source ls-tree -r --full-tree FETCH_HEAD)
+ if($LASTEXITCODE -ne 0 -or !$rows.Count -or $rows.Count -gt 10000){throw 'Unexpected exact source tree extent'}
+ $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+ foreach($row in $rows){
+  if($row -notmatch '^(100644|100755) blob ([0-9a-f]{40})\s+([A-Za-z0-9_.+/@-]+)$'){throw "Unsupported link, submodule or source tree path: $row"}
+  $rel=$Matches[3]
+  if($rel.Split('/') -contains '..' -or $rel.Split('/') -contains '.git' -or !$seen.Add($rel)){throw 'Unsafe or duplicate source path'}
+ }
+ Run-Native $git @('-C',$source,'-c','core.autocrlf=false','checkout','--detach','FETCH_HEAD')
+ $head=(& $git -C $source rev-parse HEAD).Trim();if($LASTEXITCODE -ne 0 -or $head -ne $ref){throw 'Exact upstream checkout changed'}
+ $bytes=[int64]0
+ foreach($row in $rows){
+  $null=$row -match '^(100644|100755) blob ([0-9a-f]{40})\s+([A-Za-z0-9_.+/@-]+)$'
+  $hash=$Matches[2];$p=Join-Path $source $Matches[3]
+  $f=Get-Item -LiteralPath $p
+  if($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $f.Length -gt 128MB){throw 'Unsafe upstream member extent'}
+  $bytes+=$f.Length;if($bytes -gt 512MB){throw 'Upstream source exceeds bound'}
+  $data=[IO.File]::ReadAllBytes($p)
+  $prefix=[Text.Encoding]::ASCII.GetBytes("blob $($data.Length)"+[char]0)
+  $h=[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA1)
+  try{$h.AppendData($prefix);$h.AppendData($data);$actual=[Convert]::ToHexString($h.GetHashAndReset()).ToLowerInvariant()}finally{$h.Dispose()}
+  if($actual -ne $hash){throw "Exact upstream blob mismatch: $p"}
+ }
+ Write-Host "PUBLIC_SOURCE_BLOBS_OK $($rows.Count) bytes=$bytes"
+ $license=Get-Content -LiteralPath (Join-Path $source 'LICENSE') -Raw
+ if($license -notmatch 'MIT License' -or $license -notmatch 'Permission is hereby granted'){throw 'Unexpected source licensing'}
+ $model=Join-Path $test 'ggml-base.en.bin'
+ $modelRef='80da2d8bfee42b0e836fc3a9890373e5defc00a6'
+ $uri="https://huggingface.co/ggerganov/whisper.cpp/resolve/$modelRef/ggml-base.en.bin"
+ Invoke-WebRequest -Uri $uri -OutFile $model -TimeoutSec 180
+ if((Get-Item -LiteralPath $model).Length -ne 147964211 -or (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002' -or (Get-FileHash -LiteralPath $model -Algorithm SHA1).Hash.ToLowerInvariant() -ne '137c40403d78fd54d454da0f9bd998f78703390c'){throw 'Exact upstream model identity differs'}
+ Write-Host 'PUBLIC_EXACT_MODEL_SHA256_AND_UPSTREAM_SHA1_OK'
+
  $target=if($arch -eq 'x64'){'x64'}else{'ARM64'}
- Run-Native $cmake @('-S',$PSScriptRoot,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs",'-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON')
- Run-Native $cmake @('--build',$build,'--config','Release','--parallel','2')
- $exe=@(Get-ChildItem -LiteralPath $build -Recurse -Filter public-sapi-probe.exe -File)
+ Run-Native $cmake @('-S',$PSScriptRoot,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs","-DPUBLIC_REVIEWED_SOURCE=$source",'-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON')
+ Run-Native $cmake @('--build',$build,'--config','Release','--parallel','2','--target','public-asr-probe','public-asr-child')
+ $exe=@(Get-ChildItem -LiteralPath $build -Recurse -Filter public-asr-probe.exe -File)
  if($exe.Count -ne 1){throw 'Expected exact public native test executable'}
- $candidate=Join-Path $test 'public-sapi-probe.exe'
+ $candidate=Join-Path $test 'public-asr-probe.exe'
  Copy-Item -LiteralPath $exe[0].FullName -Destination $candidate
  Verify-PE $candidate $true
- $child=@(Get-ChildItem -LiteralPath $build -Recurse -Filter public-sapi-child.exe -File)
+ $child=@(Get-ChildItem -LiteralPath $build -Recurse -Filter public-asr-child.exe -File)
  if($child.Count -ne 1){throw 'Expected exact public GUI-subsystem child executable'}
- $childDest=Join-Path $test 'public-sapi-child.exe'
+ $childDest=Join-Path $test 'public-asr-child.exe'
  Copy-Item -LiteralPath $child[0].FullName -Destination $childDest
  Verify-PE $childDest $true
  if(!$dumpbin){throw 'No existing native PE inspection'}
@@ -91,8 +111,8 @@ try {
  Run-Native $dumpbin[0].FullName @('/HEADERS',$childDest)
  Run-Native $dumpbin[0].FullName @('/LOADCONFIG',$childDest)
  $fixtures=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures.json') -Raw|ConvertFrom-Json
- if(@($fixtures).Count -ne 3){throw 'Unexpected generic input extent'}
- for($i=1;$i -le 3;$i++){
+ if(@($fixtures).Count -ne 10){throw 'Unexpected generic input extent'}
+ for($i=1;$i -le 10;$i++){
   $f=$fixtures[$i-1]
   if($f.file -ne "fixture-$i.b64"){throw 'Unexpected fixture path'}
   $raw=[Convert]::FromBase64String((Get-Content -LiteralPath (Join-Path $PSScriptRoot $f.file) -Raw).Trim())
@@ -103,7 +123,7 @@ try {
  }
  [IO.File]::WriteAllText((Join-Path $test 'not-granted.txt'),'public synthetic test only')
  & $candidate
- if($LASTEXITCODE -ne 0){throw "Public contained SAPI returned $LASTEXITCODE"}
+ if($LASTEXITCODE -ne 0){throw "Public contained offline ASR returned $LASTEXITCODE"}
 }finally{
  if(Test-Path -LiteralPath $base){Remove-Item -LiteralPath $base -Recurse -Force}
 }
