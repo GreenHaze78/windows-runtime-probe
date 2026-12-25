@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 isolated response and context budget qualification
+name: Public x64 Phi-4 bounded 768 response and context budget follow-up
 on:
   push:
-    branches: [public-phi4-context-budget-x64]
+    branches: [public-phi4-context-budget-v2-x64]
 permissions:
   contents: read
 concurrency:
