@@ -167,9 +167,9 @@ def parent(root):
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=out;si.attributes=C.cast(attrs,P)
         pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',str(rh.value),str(secret),ip,appdata]))
-        # Explicit minimal seed for OS AppContainer environment rerouting.
-        # The child must observe only its exact profile path after creation.
-        env=C.create_unicode_buffer(profile_environment(os.environ['SystemRoot'],appdata,os.environ['LOCALAPPDATA']))
+        # Isolate the previous initialization failure: retain restricted
+        # child creation and job readback, but restore the profile-only seed.
+        env=C.create_unicode_buffer(profile_environment(os.environ['SystemRoot'],appdata))
         proc=bind(k,'CreateProcessW',B,W,W,P,P,B,D,P,W,C.POINTER(SIEX),C.POINTER(PI))
         require(proc(str(exe),cmd,None,None,True,0x00080000|0x4|0x400|0x08000000,env,str(app),C.byref(si),C.byref(pi)),'CreateProcess suspended AppContainer')
         try:
