@@ -3,7 +3,7 @@ No AI assets, application source, private data or policy changes.
 Only one temporary app-specific profile and temporary test directory grants.
 """
 import ctypes as C
-import json, os, socket, subprocess, sys, uuid
+import json, os, socket, subprocess, sys, time, uuid
 from pathlib import Path
 from contextlib import ExitStack
 P=C.c_void_p; D=C.c_uint32; S=C.c_size_t; B=C.c_int32; W=C.c_wchar_p
@@ -62,19 +62,23 @@ def token_info(a,k,process,expected=None):
             require(bind(a,'EqualSid',B,P,P)(actual,expected),'Exact AppContainer SID')
         return {'appcontainer':True,'capability_count':count,'sid_matches':bool(expected)}
     finally:require(close(token),'Close token')
-def profile_environment(system_root, appdata):
+def profile_environment(system_root, appdata, seed=None):
     root=Path(appdata)
-    if not root.is_absolute() or '\0' in str(root) or '\0' in system_root:raise RuntimeError('Invalid AppContainer directory')
+    if not root.is_absolute() or '\0' in str(root) or '\0' in system_root or (seed is not None and (not Path(seed).is_absolute() or '\0' in seed)):raise RuntimeError('Invalid AppContainer directory')
     temp=str(root/'Temp')
     # Only documented profile-specific paths, not the caller's environment.
-    env={'SystemRoot':system_root,'WINDIR':system_root,'LOCALAPPDATA':str(root),'TEMP':temp,'TMP':temp}
+    env={'SystemRoot':system_root,'WINDIR':system_root,'LOCALAPPDATA':seed if seed is not None else str(root),'TEMP':temp,'TMP':temp}
     return '\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
 def child(section,secret,ip,appdata):
     k,a,_=api();current=bind(k,'GetCurrentProcess',P)()
     observations=token_info(a,k,current)
     norm=lambda v:os.path.normcase(os.path.normpath(v))
     declared={'LOCALAPPDATA':appdata,'TEMP':str(Path(appdata)/'Temp'),'TMP':str(Path(appdata)/'Temp')}
-    if any(norm(os.environ.get(k,''))!=norm(v) for k,v in declared.items()):raise RuntimeError('Profile environment path mismatch')
+    mismatches={k:{'actual':os.environ.get(k,''),'expected':v} for k,v in declared.items() if norm(os.environ.get(k,''))!=norm(v)}
+    if mismatches:
+        # Only these deliberately constructed public runner paths, never the general environment.
+        print('PUBLIC_PROFILE_PATH_DIAGNOSTIC '+json.dumps(mismatches),flush=True)
+        raise RuntimeError('Profile environment path mismatch')
     observations['profile_environment_matches']=True
     mapv=bind(k,'MapViewOfFile',P,P,D,D,D,S);unmap=bind(k,'UnmapViewOfFile',B,P);close=bind(k,'CloseHandle',B,P)
     addr=require(mapv(section,4,0,0,len(MARK)),'Read-only section view')
@@ -150,27 +154,41 @@ def parent(root):
         init=bind(k,'InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S))
         update=bind(k,'UpdateProcThreadAttribute',B,P,D,S,P,S,P,P)
         destroy=bind(k,'DeleteProcThreadAttributeList',None,P)
-        length=S();init(None,2,0,C.byref(length))
+        length=S();init(None,3,0,C.byref(length))
         if not 1<=length.value<=65536:raise RuntimeError('Attribute storage bound')
-        attrs=C.create_string_buffer(length.value);require(init(attrs,2,0,C.byref(length)),'Init attribute list');stack.callback(destroy,attrs)
+        attrs=C.create_string_buffer(length.value);require(init(attrs,3,0,C.byref(length)),'Init attribute list');stack.callback(destroy,attrs)
         cap=CAP(sid,None,0,0);handles=(P*3)(rh.value,out,inp)
         require(update(attrs,0,0x00020009,C.byref(cap),C.sizeof(cap),None,None),'No-capability attribute')
         require(update(attrs,0,0x00020002,handles,C.sizeof(handles),None,None),'Exact handle list')
+        child_policy=D(1)
+        require(update(attrs,0,0x0002000e,C.byref(child_policy),C.sizeof(child_policy),None,None),'No child-process attribute')
         job=require(bind(k,'CreateJobObjectW',P,P,W)(None,None),'create private job');stack.callback(close,job)
         limits=EXT_LIMIT();limits.basic.flags=0x2000|0x8;limits.basic.active_limit=1
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=out;si.attributes=C.cast(attrs,P)
         pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',str(rh.value),str(secret),ip,appdata]))
-        env=C.create_unicode_buffer(profile_environment(os.environ['SystemRoot'],appdata))
+        # Explicit minimal seed for OS AppContainer environment rerouting.
+        # The child must observe only its exact profile path after creation.
+        env=C.create_unicode_buffer(profile_environment(os.environ['SystemRoot'],appdata,os.environ['LOCALAPPDATA']))
         proc=bind(k,'CreateProcessW',B,W,W,P,P,B,D,P,W,C.POINTER(SIEX),C.POINTER(PI))
         require(proc(str(exe),cmd,None,None,True,0x00080000|0x4|0x400|0x08000000,env,str(app),C.byref(si),C.byref(pi)),'CreateProcess suspended AppContainer')
         try:
             require(bind(k,'AssignProcessToJobObject',B,P,P)(job,pi.process),'assign suspended process')
+            member=B()
+            require(bind(k,'IsProcessInJob',B,P,P,C.POINTER(B))(pi.process,job,C.byref(member)),'job membership')
+            current_limits=EXT_LIMIT()
+            query=bind(k,'QueryInformationJobObject',B,P,C.c_int,P,D,P)
+            require(query(job,9,C.byref(current_limits),C.sizeof(current_limits),None),'job readback')
+            if not member.value or current_limits.basic.flags!=limits.basic.flags or current_limits.basic.active_limit!=1:raise RuntimeError('Job security readback mismatch')
             check=token_info(a,k,pi.process,sid);print('PUBLIC_SUSPENDED_TOKEN '+json.dumps(check),flush=True)
             if bind(k,'ResumeThread',D,P)(pi.thread)==0xffffffff:raise OSError(C.get_last_error(),'resume child')
             if wait(pi.process,30000)!=0:raise RuntimeError('Child timed out')
             code=D();require(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(pi.process,C.byref(code)),'child exit')
-            stats=ACCOUNTING();require(bind(k,'QueryInformationJobObject',B,P,C.c_int,P,D,P)(job,1,C.byref(stats),C.sizeof(stats),None),'job accounting')
+            stats=ACCOUNTING()
+            for _ in range(40):
+                require(query(job,1,C.byref(stats),C.sizeof(stats),None),'job accounting')
+                if stats.active==0:break
+                time.sleep(.05)
             if code.value!=0 or stats.active!=0 or stats.total!=1:
                 print('PUBLIC_SYNTHETIC_CHILD_DIAGNOSTIC '+(root/'child.log').read_text(encoding='utf-8',errors='replace')[-4096:],flush=True)
                 raise RuntimeError(f'Child exit/job count {code.value}, {stats.active}, {stats.total}')

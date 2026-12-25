@@ -17,9 +17,14 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("token_info(a,k,pi.process,sid)",s)
         self.assertLess(s.index("AssignProcessToJobObject"),s.index("ResumeThread"))
         self.assertIn('delete(profile)',s)
+        self.assertIn('0x0002000e',s)
+        self.assertIn('IsProcessInJob',s)
     def test_environment_is_exact_and_sorted(self):
         # Path syntax on Linux fixture is POSIX; Windows runner uses native Path.
         result=p.profile_environment('SYSTEM','/sandbox/AC')
         self.assertEqual(result.split('\0'),['LOCALAPPDATA=/sandbox/AC','SystemRoot=SYSTEM','TEMP=/sandbox/AC/Temp','TMP=/sandbox/AC/Temp','WINDIR=SYSTEM','',''])
         with self.assertRaises(RuntimeError):p.profile_environment('SYSTEM','relative')
+        seed=p.profile_environment('SYSTEM','/sandbox/AC','/public-user/local')
+        self.assertIn('LOCALAPPDATA=/public-user/local\0',seed)
+        self.assertIn('TEMP=/sandbox/AC/Temp\0',seed)
 if __name__=='__main__':unittest.main()
