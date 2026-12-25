@@ -58,12 +58,14 @@ def evaluate(model):
     for t in TEXTS:
         d=model(t);rows.append([[x.text,x.tag_,x.pos_,x.whitespace_] for x in d])
     return rows
-def main(stage,manifest_raw,manifest_sha,lane,identity_check):
+def main(stage,manifest_raw,manifest_sha,lane,identity_check,witness=lambda _:None):
     if sys.platform!='win32' or sys.version_info[:3]!=(3,14,11) or not sys.flags.isolated or not sys.flags.no_site:
         raise PermissionError('Exact isolated authenticated public CP314 child required')
     manifest=verify_tree(stage,manifest_raw,manifest_sha)
+    witness('PUBLIC_NLP_EXACT_TREE_CONFIRMED')
     if manifest['lane']!=lane:raise ValueError('Lane mismatch')
     identity_check()
+    witness('PUBLIC_NLP_RUNTIME_CONFIRMED_BEFORE_IMPORT')
     # Do not execute .pth or install anything. The protected stage is the
     # only explicitly appended package source.
     sys.path.append(str(stage));sys.dont_write_bytecode=True
@@ -71,9 +73,12 @@ def main(stage,manifest_raw,manifest_sha,lane,identity_check):
     inventory={d.metadata['Name'].lower().replace('_','-'):d.version for d in metadata.distributions(path=[str(stage)])}
     if len(inventory)!=48 or inventory.get('pydantic-core')!='2.50.5' or inventory.get('spacy')!='3.8.18' or inventory.get('en-core-web-sm')!='3.8.0':
         raise ValueError('Unexpected exact public distribution inventory')
+    witness('PUBLIC_NLP_PACKAGE_METADATA_CONFIRMED')
     spacy=tagging()
+    witness('PUBLIC_NLP_IMPORTS_CONFIRMED')
     model=spacy.load(stage/'en_core_web_sm/en_core_web_sm-3.8.0',enable=['tok2vec','tagger'])
     identity_check()
+    witness('PUBLIC_NLP_TAGGER_LOADED')
     first=evaluate(model);second=evaluate(model)
     if first!=second:raise ValueError('Public POS repeatability mismatch')
     identity_check()

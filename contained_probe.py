@@ -44,7 +44,7 @@ def api():
     current=bind(k,'GetCurrentProcess',P)()
     process_machine=C.c_ushort();native_machine=C.c_ushort()
     require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))(current,C.byref(process_machine),C.byref(native_machine)),'native architecture')
-    if process_machine.value or native_machine.value!=0x8664:raise RuntimeError('Native x64 host required')
+    if process_machine.value or native_machine.value not in (0x8664,0xaa64):raise RuntimeError('Native Windows x64 or ARM64 required')
     return k,C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True),C.WinDLL('userenv.dll',winmode=0x800,use_last_error=True)
 def token_info(a,k,process,expected=None):
     token=P();require(bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))(process,8,C.byref(token)),'OpenProcessToken')
@@ -213,9 +213,9 @@ def verify_runtime_receipt(k,root,receipt,loaded):
                     if not 0<n<len(buf):raise RuntimeError('Loaded public runtime path unavailable')
                     actual=direct_file(k,buf.value)
                     try:
-                        if file_id(k,actual)!=expected:raise RuntimeError('Loaded public runtime identity mismatch')
+                        if file_id(k,actual)!=expected:raise RuntimeError('Loaded public runtime identity mismatch: '+name)
                     finally:require(close(actual),'close actual loaded runtime')
-                elif name in {'python314.dll','vcruntime140.dll','msvcp140.dll'}:raise RuntimeError('Required public runtime DLL not loaded')
+                elif name in {'python314.dll','vcruntime140.dll','msvcp140.dll'}:raise RuntimeError('Required public runtime DLL not loaded: '+name)
         finally:require(close(h),'close direct file handle')
     child_output('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES '+json.dumps({'exact_files':len(receipt),'held_handle_hashes':True,'loaded':loaded}))
 def child(entries,secret,ip,appdata,root,nonce):
@@ -260,14 +260,16 @@ def child(entries,secret,ip,appdata,root,nonce):
     child_output('PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC '+json.dumps(path_witness(k,root)))
     verify_runtime_receipt(k,root,receipt,False)
     from public_nlp_demo import main
+    child_output('PUBLIC_CHILD_SOURCE_LOADED')
     if entries:raise RuntimeError('No model section expected for generic NLP')
     root=Path(root)
     # Scope only public staged runtime DLLs, no inherited PATH grants.
     cookie=os.add_dll_directory(str(root/'runtime'))
     try:
         crt=C.WinDLL(str(root/'runtime'/'msvcp140.dll'),winmode=0x100|0x800)
+        child_output('PUBLIC_CHILD_EXPLICIT_CRT_OPEN')
         manifest=(root/'code'/'nlp-manifest.json').read_bytes()
-        result=main(root/'nlp',manifest,manifest_sha,lane,lambda:verify_runtime_receipt(k,root,receipt,True))
+        result=main(root/'nlp',manifest,manifest_sha,lane,lambda:verify_runtime_receipt(k,root,receipt,True),child_output)
         child_output('PUBLIC_NLP_RESULT '+json.dumps(result,ensure_ascii=True))
     finally:cookie.close()
     child_output('PUBLIC_NLP_SESSION_CLEAN_SHUTDOWN')
@@ -310,6 +312,9 @@ def parent(root):
         manifest_sha=hashlib.sha256(manifest).hexdigest()
         nlp=verify_tree(root/'nlp',manifest,manifest_sha)
         lane=nlp['lane']
+        pm=C.c_uint16();nm=C.c_uint16()
+        require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_uint16),C.POINTER(C.c_uint16))(bind(k,'GetCurrentProcess',P)(),C.byref(pm),C.byref(nm)),'exact parent architecture')
+        if pm.value or nm.value!={'x64':0x8664,'arm64':0xaa64}.get(lane):raise RuntimeError('Wrong exact parent architecture')
         dirs=tuple(p for p in (root/'nlp').rglob('*') if p.is_dir())
         if len(dirs)>1000:raise RuntimeError('Public NLP directory bound')
         confirm_dirs,canonical_file=parent_directory_lease(k,root,(app,root/'runtime',code,root/'nlp',*dirs),stack)
@@ -462,7 +467,12 @@ if __name__=='__main__':
         except BaseException as exc:
             # The probe uses no private model or user data. Do not log paths
             # or arbitrary exception text; only class and numeric Win32 code.
-            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None),'errno':getattr(exc,'errno',None)}))
+            import traceback
+            frames=[(Path(r.filename).name,r.lineno,r.name) for r in traceback.extract_tb(exc.__traceback__)[-12:]]
+            # Only generic public runner inputs are present, never secrets,
+            # product material, env vars, request headers, or arbitrary files.
+            detail=str(exc).replace('\r',' ').replace('\n',' ')[:600]
+            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None),'errno':getattr(exc,'errno',None),'detail':detail,'frames':frames},ensure_ascii=True))
             raise SystemExit(1)
         finally:
             if _out is not None:_out.close()

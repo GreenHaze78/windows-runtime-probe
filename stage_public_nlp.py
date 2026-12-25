@@ -116,6 +116,34 @@ def merge(stage,package):
         if any(old.startswith(key+'/') for old in stage):raise ValueError('File aliases directory')
         stage[key]=(n,b)
     if len(stage)>MAX_FILES or sum(len(v[1]) for v in stage.values())>MAX_STAGE:raise ValueError('Stage extent')
+def audit_native_dependencies(stage,lane,python,runtime,system):
+    from inspect_pe import inspect
+    expected={'x64':'0x8664','arm64':'0xaa64'}[lane]
+    native=sorted(p for p in stage.rglob('*') if p.is_file() and p.suffix.lower() in ('.pyd','.dll'))
+    supplied=[p for folder in (python,runtime) for p in folder.iterdir() if p.is_file() and p.suffix.lower() in ('.dll','.pyd','.exe')]
+    index={}
+    for p in native+supplied:
+        index.setdefault(p.name.casefold(),[]).append(p)
+    rows=[]
+    for path in native+supplied:
+        pe=inspect(path)
+        if pe['machine']!=expected:raise ValueError('Exact native PE lane mismatch: '+path.name)
+        resolved={}
+        for n in sorted(set(pe['imports']+pe['delay_imports'])):
+            if lane=='arm64' and n=='vcruntime140_1.dll':raise ValueError('Required quarantined ARM64 hybrid CRT: '+path.name)
+            if n.startswith(('api-ms-win-','ext-ms-win-')):
+                resolved[n]='Windows API-set mapping; native load still required'
+            elif n in index:
+                choices=index[n]
+                # Never resolve an ambiguous package DLL by basename alone.
+                if len(choices)!=1:raise ValueError('Ambiguous candidate dependency: '+path.name+' -> '+n)
+                resolved[n]=str(choices[0].relative_to(stage.parent)).replace('\\','/')
+            elif (system/n).is_file():
+                resolved[n]='Existing Windows System32'
+            else:raise ValueError('Unresolved candidate dependency: '+path.name+' -> '+n)
+        rows.append({'image':str(path.relative_to(stage.parent)).replace('\\','/'),'deps':resolved})
+    return rows
+
 def construct(pins,lane,archives,dest,manifest):
     if lane not in ('x64','arm64') or len(pins)!=48:raise ValueError('Exact lane inventory expected')
     if dest.exists() or manifest.exists():raise ValueError('Refuse existing stage')
@@ -139,6 +167,12 @@ def construct(pins,lane,archives,dest,manifest):
         if p.suffix.lower() in ('.pyd','.dll'):
             from inspect_pe import inspect
             if inspect(p)['machine']!=('0x8664' if lane=='x64' else '0xaa64'):raise ValueError('Native architecture differs')
+    if sys.platform=='win32':
+        import os
+        if not os.environ.get('SystemRoot'):raise ValueError('No Windows system directory')
+        deps=audit_native_dependencies(dest,lane,dest.parent/'python',dest.parent/'runtime',Path(os.environ['SystemRoot'])/'System32')
+        audit=dest.parent/'native-import-audit.json'
+        audit.write_text(json.dumps({'images':len(deps),'all_resolved':True,'rows':deps},separators=(',',':')),encoding='utf-8')
     raw=json.dumps({'lane':lane,'files':rows,'omitted':omits},sort_keys=True,separators=(',',':')).encode()
     with manifest.open('xb') as f:f.write(raw)
     return {'files':len(rows),'bytes':sum(x[0] for x in rows.values()),'manifest_sha256':sha(raw)}

@@ -158,6 +158,11 @@ try {
     $result=($stageResult -join [Environment]::NewLine)|ConvertFrom-Json
     if($result.files -ne $(if($arch -eq 'x64'){4231}else{4229}) -or $result.bytes -ne $(if($arch -eq 'x64'){211706162}else{182747707})){throw 'Unexpected exact staged public file inventory'}
     Verify-Hash (Join-Path $code 'nlp-manifest.json') $result.manifest_sha256
+    $auditRaw = Get-Content -LiteralPath (Join-Path $stage 'native-import-audit.json') -Raw
+    $audit = $auditRaw | ConvertFrom-Json
+    if ($audit.all_resolved -ne $true -or $audit.images -lt 80 -or $audit.images -gt 200) { throw 'Native dependency closure not qualified' }
+    Write-Host "PUBLIC_NATIVE_IMPORT_INVENTORY $auditRaw"
+
     $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory*1024
     if($free -lt 8GB){throw 'Resource floor before confined child'}
     & $exe -I -S -B (Join-Path $PSScriptRoot 'outer_job.py') $stage $result.manifest_sha256
