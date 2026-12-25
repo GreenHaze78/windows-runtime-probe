@@ -2,6 +2,7 @@
 # Run with matching native CPython embedded distribution.
 import ctypes as C
 import json
+import hashlib
 import os
 import sys
 import time
@@ -155,6 +156,14 @@ def main(root, arch, prompt, sections, print, identity_check):
             # The exact official public graph uses a single external data file.
             # All assets were independently hash-checked by the staging job.
             cfg=sections['genai_config.json'].bytes()
+            if hashlib.sha256(cfg).hexdigest()!='0fcfa1e663f2bc867f8dc62fae65dd0924f0a4d68b43d1234df742dd19171470':
+                raise RuntimeError('Unexpected original public GenAI config')
+            bounded=json.loads(cfg);bounded['search']['max_length']=768
+            cfg=(json.dumps(bounded,sort_keys=True,indent=2)+'\n').encode('ascii')
+            config_pin=hashlib.sha256(cfg).hexdigest()
+            if config_pin!='d50954648c7fd00ac3b7de550bcbf17478dd338c81c0d2b18fcf70101d27d6df':
+                raise RuntimeError('Unexpected derived bounded public config')
+            print('PUBLIC_BOUNDED_CONFIG_768 '+config_pin,flush=True)
             tok_cfg=sections['tokenizer_config.json'].bytes()
             tok_json=sections['tokenizer.json'].bytes()
             if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):
@@ -182,7 +191,9 @@ def main(root, arch, prompt, sections, print, identity_check):
             prompts=tuple(prompt)
             base_handles=len(cleanup)
             for case_index,prompt in enumerate(prompts):
-                budget=48 if case_index<4 else 128
+                budget=48 if case_index%2==0 else 128
+                stage="tokenize"
+                print("PUBLIC_CASE_STAGE "+json.dumps({"case_index":case_index,"stage":stage,"budget":budget}),flush=True)
                 try:
                     seq = create('OgaCreateSequences','OgaDestroySequences')
                     template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
@@ -195,18 +206,22 @@ def main(root, arch, prompt, sections, print, identity_check):
                     n = b('OgaSequencesGetSequenceCount',SZ,P,SZ)(seq,0)
                     if not (0 < n <= 640 and n+budget<=768):
                         raise RuntimeError('unexpected input token count')
-                    if case_index%4==3 and n<=384:raise RuntimeError('Long-context case did not exceed the existing private 384-token window')
+                    if case_index>=6 and n<=384:raise RuntimeError('Long-context case did not exceed the existing private 384-token window')
+                    stage='create-generator'
+                    print('PUBLIC_CASE_STAGE '+json.dumps({'case_index':case_index,'stage':stage,'input_tokens':n}),flush=True)
                     parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
                     check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+budget)))
                     check(b('OgaGeneratorParamsSetSearchBool',P,P,C.c_char_p,C.c_bool)(parms,b'do_sample',False))
                     gen = create('OgaCreateGenerator','OgaDestroyGenerator',(P,model),(P,parms))
                     start = time.perf_counter()
+                    stage='prefill'
                     check(b('OgaGenerator_AppendTokenSequences',P,P,P)(gen,seq))
                     done = b('OgaGenerator_IsDone',C.c_bool,P)
                     next_token = b('OgaGenerator_GenerateNextToken',P,P)
                     count_fn = b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
                     get_data = b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
                     first = None
+                    stage='generate'
                     for _ in range(budget):
                         if done(gen):
                             break
@@ -220,8 +235,11 @@ def main(root, arch, prompt, sections, print, identity_check):
                     data = get_data(gen,0)
                     if not data:
                         raise RuntimeError('null output tokens')
-                    eos=int(data[total-1]) in (199999,200020)
-                    if not eos and total-n!=budget:raise RuntimeError('Decoder stopped without EOS or exact cap')
+                    stage='completion'
+                    last_token=int(data[total-1]);eos=last_token in (199999,200020)
+                    if not eos and total-n!=budget:
+                        print('PUBLIC_UNEXPECTED_STOP '+json.dumps({'case_index':case_index,'last_token':last_token,'tokens':total-n}),flush=True)
+                        raise RuntimeError('Decoder stopped without EOS or exact cap')
                     generated = (TOKEN*(total-n))(*[data[i] for i in range(n,total)])
                     decode = b('OgaTokenizerDecode',P,P,TOKEN_PTR,SZ,P_OUT)
                     answer = take_string(lambda out: decode(tok,generated,len(generated),out))
@@ -237,6 +255,13 @@ def main(root, arch, prompt, sections, print, identity_check):
                         'tokens_per_second_including_prefill':(total-n)/elapsed,
                         'first_token_seconds':first,'generation_seconds':elapsed,
                         'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':not eos and (total-n)==budget,'eos_observed':eos,'budget':budget,'case_index':case_index}),flush=True)
+                except Exception as exc:
+                    message=str(exc).lower()
+                    reason=('memory' if any(x in message for x in ('memory','alloc','0x8007000e')) else
+                            'sequence' if any(x in message for x in ('sequence','token','decoder','eos')) else
+                            'other')
+                    print('PUBLIC_CASE_FAILURE '+json.dumps({'case_index':case_index,'stage':stage,'reason':reason,'kind':type(exc).__name__}),flush=True)
+                    raise
                 finally:
                     # Each case has a fresh independent sequence, parameters
                     # and generator. Do not reuse context or KV between cases.
