@@ -26,7 +26,7 @@ jobs:
           $expected = @{
             'Cargo.lock' = '4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e'
             'Cargo.lock.upstream' = '1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'
-            'build-pydantic-core.ps1' = '732c2116f3539260297f62477d03c443047a1af6da2c60be5fae2e17aefd138f'
+            'build-pydantic-core.ps1' = 'cb06607ed097a8c0a356907fa8d5b29b8146d998bd266496e09b62d4824c825d'
             'contained_probe.py' = '8aff9ccd8e42a4337f3d7dd898eb0f3744d5ce9999cf35e828c22a4838404716'
             'exact-public-source-plan.json' = 'ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1'
             'exact-upstream-source-tree.json' = '9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc'
@@ -37,7 +37,7 @@ jobs:
             'public_nlp_demo.py' = 'e09075ef21e527f2a18d6aee506bc2d5d48d9071f634071d9be6cdc34f82e5e2'
             'sealed_tree.py' = 'dccb1c61d7311755e3583f70f02623caa594f13993ccb6cf13ec539ddbf99fcb'
             'stage-public-nlp.ps1' = 'd05c5380b7bfa4f899a92816d6949ea5174fe89ac1aa55b600c45ecd719aead6'
-            'stage_crates.py' = 'e735fbf82bc7871c623711a7ad656635ade65a0a5e7313d3fcaadbb589f2bafd'
+            'stage_crates.py' = '7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78'
             'stage_public_nlp.py' = '1ed400981c3f8e5e14a5fafed58e919ae5f32444c8b57ed13f1b0f371f87c30b'
           }
           foreach($name in $expected.Keys) {
@@ -63,7 +63,7 @@ jobs:
           $expected = @{
             'Cargo.lock' = '4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e'
             'Cargo.lock.upstream' = '1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'
-            'build-pydantic-core.ps1' = '732c2116f3539260297f62477d03c443047a1af6da2c60be5fae2e17aefd138f'
+            'build-pydantic-core.ps1' = 'cb06607ed097a8c0a356907fa8d5b29b8146d998bd266496e09b62d4824c825d'
             'contained_probe.py' = '8aff9ccd8e42a4337f3d7dd898eb0f3744d5ce9999cf35e828c22a4838404716'
             'exact-public-source-plan.json' = 'ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1'
             'exact-upstream-source-tree.json' = '9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc'
@@ -74,7 +74,7 @@ jobs:
             'public_nlp_demo.py' = 'e09075ef21e527f2a18d6aee506bc2d5d48d9071f634071d9be6cdc34f82e5e2'
             'sealed_tree.py' = 'dccb1c61d7311755e3583f70f02623caa594f13993ccb6cf13ec539ddbf99fcb'
             'stage-public-nlp.ps1' = 'd05c5380b7bfa4f899a92816d6949ea5174fe89ac1aa55b600c45ecd719aead6'
-            'stage_crates.py' = 'e735fbf82bc7871c623711a7ad656635ade65a0a5e7313d3fcaadbb589f2bafd'
+            'stage_crates.py' = '7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78'
             'stage_public_nlp.py' = '1ed400981c3f8e5e14a5fafed58e919ae5f32444c8b57ed13f1b0f371f87c30b'
           }
           foreach($name in $expected.Keys) {

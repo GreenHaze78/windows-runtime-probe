@@ -12,6 +12,14 @@ MAX_MEMBER=64*1024**2
 MAX_TOTAL=1024**3
 MAX_MEMBERS=50000
 BINARY_SUFFIX={'.exe','.pyd','.dll','.sys','.so','.dylib','.lib','.a','.o','.obj'}
+# Exact two WebAssembly-only artifacts in the already authenticated WASI
+# runtime crate. Never stage, execute or link them in this native build.
+# Original archive remains byte-preserved. All other binary members refuse.
+QUARANTINE={
+ ('wit-bindgen-rt-0.39.0','src/cabi_realloc.o'):(261,'174c31f5cf1136305232c0b83db0aaa422e8428ae84973e85116d799325850df',b'\0asm'),
+ ('wit-bindgen-rt-0.39.0','src/libwit_bindgen_cabi_realloc.a'):(412,'b7b6a5fec27dd1abf3d888d387cb3e02dc66772fab86f5543cef301140a99fd6',b'!<arch>\n')}
+quarantined={}
+
 def sha(x):return hashlib.sha256(x).hexdigest()
 def read_exact(path,pin,limit=MAX_ARCHIVE):
     with path.open('rb') as f:b=f.read(limit+1)
@@ -39,11 +47,18 @@ def project(raw,root):
             if len(seen)>MAX_MEMBERS or item.size>MAX_MEMBER or item.size<0:raise ValueError('Source archive extent')
             if item.isdir():continue
             n='/'.join(path[1:])
-            if not n or Path(n).suffix.lower() in BINARY_SUFFIX or n=='.cargo-checksum.json':raise ValueError('Unexpected compiled/source-control member')
+            if not n or n=='.cargo-checksum.json':raise ValueError('Unexpected source-control member')
+            if Path(n).suffix.lower() in BINARY_SUFFIX and (root,n) not in QUARANTINE:raise ValueError('Unexpected compiled member: '+root+'/'+n)
             f=t.extractfile(item)
             if f is None:raise ValueError('Missing source archive data')
             b=f.read(item.size+1);total+=len(b)
             if len(b)!=item.size or total>MAX_TOTAL:raise ValueError('Source archive expansion exceeds bound')
+            if (root,n) in QUARANTINE:
+                expected_size,expected_sha,magic=QUARANTINE[(root,n)]
+                if len(b)!=expected_size or sha(b)!=expected_sha or not b.startswith(magic):
+                    raise ValueError('Exact Wasm-only excluded member differs')
+                quarantined[root+'/'+n]={'bytes':len(b),'sha256':sha(b),'staged':False}
+                continue
             out[n]=b
     if 'Cargo.toml' not in out:raise ValueError('Expected exact Rust package metadata')
     return out
@@ -121,7 +136,9 @@ def stage(archives,destination):
         files['.cargo-checksum.json']=json.dumps({'files':all_hashes,'package':x['sha256']},sort_keys=True,separators=(',',':')).encode()
         write_source(vendor/stem,files)
         manifest.append({'crate':stem,'archive_sha256':x['sha256'],'files':len(all_hashes),'license':meta['package'].get('license'),'license_file':meta['package'].get('license-file')})
-    (destination/'source-vendor-evidence.json').write_text(json.dumps({'source_sha256':plan['source']['sha256'],'cargo_lock_sha256':plan['cargo_lock_sha256'],'upstream_cargo_lock_sha256':plan['upstream_cargo_lock_sha256'],'vendor_crates':manifest,'total_source_bytes':total},sort_keys=True,indent=2))
+    if set(quarantined)!={root+'/'+name for root,name in QUARANTINE}:
+        raise ValueError('Expected exact unused WASM member quarantine set differs')
+    (destination/'source-vendor-evidence.json').write_text(json.dumps({'source_sha256':plan['source']['sha256'],'cargo_lock_sha256':plan['cargo_lock_sha256'],'upstream_cargo_lock_sha256':plan['upstream_cargo_lock_sha256'],'vendor_crates':manifest,'total_source_bytes':total,'quarantined_wasm_only_members':quarantined},sort_keys=True,indent=2))
     # Directory-source substitution is explicit, only the exact locked source
     # directories staged above. Cargo invocation must use --offline --locked.
     # Build scripts are not run by this parser.

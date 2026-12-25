@@ -100,6 +100,19 @@ directory = "$escaped"
 [net]
 offline = true
 "@|Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
+# Prove target dependency selection excludes the quarantined WASM-only
+# package before executing any source build script. No Cargo resolver network.
+Push-Location -LiteralPath $src
+try{
+ $targetTree=@(& $cargo tree --locked --offline --target $hostTriple --edges normal,build --prefix none 2>&1)
+ if($LASTEXITCODE -ne 0){throw 'Exact offline native dependency tree refused'}
+ $targetText=$targetTree -join "`n"
+ if($targetText -match '(?im)^(wit-bindgen-rt|wasi|wasip2|wasm-bindgen)(\s|$)'){
+  throw 'Unexpected WASM/WASI dependency in native target tree'
+ }
+ Write-Host "PUBLIC_NATIVE_TREE_EXCLUDES_WASM $hostTriple"
+ $targetTree|ForEach-Object{Write-Host "PUBLIC_NATIVE_DEPENDENCY $_"}
+}finally{Pop-Location}
 # Existing Rust source tree, no pip or maturin installer. Cargo uses only
 # verified vendored ordinary files. Build scripts are executed on the public
 # disposable runner; Cargo offline is not whole-runner network isolation.
