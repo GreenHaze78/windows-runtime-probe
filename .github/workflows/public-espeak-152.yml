@@ -112,8 +112,16 @@ jobs:
             # Standard public runners, preinstalled compiler, no package managers or fetch operations.
             $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
             if(-not(Test-Path $vswhere)){throw 'No preinstalled MSVC'}
-            $vs=(& $vswhere -latest -products '*' -property installationPath | Select-Object -Last 1)
-            if($LASTEXITCODE -ne 0 -or -not $vs){throw 'No VS installation'}
+            $vsText=& $vswhere -latest -products '*' -format json
+            if($LASTEXITCODE -ne 0){throw 'VS inventory failed'}
+            $instances=@(($vsText -join "`n") | ConvertFrom-Json)
+            if($instances.Count -ne 1){throw 'No unique VS installation'}
+            $vs=$instances[0].installationPath
+            $major=([version]$instances[0].installationVersion).Major
+            $generator=switch($major){17{'Visual Studio 17 2022'} 18{'Visual Studio 18 2026'} default{throw "Unsupported installed VS major $major"}}
+            Write-Host "Toolchain VS=$($instances[0].installationVersion) path=$vs generator=$generator"
+            $cmakeHelp=& $cmake --help
+            if($LASTEXITCODE -ne 0 -or ($cmakeHelp -join "`n") -notmatch [regex]::Escape($generator)){throw 'Installed CMake cannot select installed VS generator'}
             $tools=Join-Path $vs 'VC/Tools/MSVC'
             $dumpbin=Get-ChildItem -LiteralPath $tools -Filter dumpbin.exe -Recurse -File | Where-Object {$_.FullName -match "Host(?:arm64|x64)[\\/]$arch[\\/]dumpbin.exe$"} | Select-Object -First 1
             if(-not $dumpbin){throw 'No preinstalled target inspection tool'}
@@ -125,7 +133,7 @@ jobs:
             # Fence compiled CLI paths before any public phoneme exercise or dictionary generation.
             # The file is produced by the already restricted compiler; create the rule once it exists.
             $target=if($arch -eq 'x64'){'x64'}else{'ARM64'}
-            Run-Native $cmake @('-S',$src,'-B',$build,'-G','Visual Studio 17 2022','-A',$target,'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON','-DCMAKE_C_FLAGS=/GS /guard:cf','-DCMAKE_CXX_FLAGS=/GS /guard:cf','-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
+            Run-Native $cmake @('-S',$src,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs",'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON','-DCMAKE_C_FLAGS=/GS /guard:cf','-DCMAKE_CXX_FLAGS=/GS /guard:cf','-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
             Run-Native $cmake @('--build',$build,'--config','Release','--target','espeak-ng-bin','--parallel','2')
             $exe=@(Get-ChildItem $build -Recurse -Filter espeak-ng.exe -File)
             $dll=@(Get-ChildItem $build -Recurse -Filter espeak-ng.dll -File)
@@ -259,8 +267,16 @@ jobs:
             # Standard public runners, preinstalled compiler, no package managers or fetch operations.
             $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
             if(-not(Test-Path $vswhere)){throw 'No preinstalled MSVC'}
-            $vs=(& $vswhere -latest -products '*' -property installationPath | Select-Object -Last 1)
-            if($LASTEXITCODE -ne 0 -or -not $vs){throw 'No VS installation'}
+            $vsText=& $vswhere -latest -products '*' -format json
+            if($LASTEXITCODE -ne 0){throw 'VS inventory failed'}
+            $instances=@(($vsText -join "`n") | ConvertFrom-Json)
+            if($instances.Count -ne 1){throw 'No unique VS installation'}
+            $vs=$instances[0].installationPath
+            $major=([version]$instances[0].installationVersion).Major
+            $generator=switch($major){17{'Visual Studio 17 2022'} 18{'Visual Studio 18 2026'} default{throw "Unsupported installed VS major $major"}}
+            Write-Host "Toolchain VS=$($instances[0].installationVersion) path=$vs generator=$generator"
+            $cmakeHelp=& $cmake --help
+            if($LASTEXITCODE -ne 0 -or ($cmakeHelp -join "`n") -notmatch [regex]::Escape($generator)){throw 'Installed CMake cannot select installed VS generator'}
             $tools=Join-Path $vs 'VC/Tools/MSVC'
             $dumpbin=Get-ChildItem -LiteralPath $tools -Filter dumpbin.exe -Recurse -File | Where-Object {$_.FullName -match "Host(?:arm64|x64)[\\/]$arch[\\/]dumpbin.exe$"} | Select-Object -First 1
             if(-not $dumpbin){throw 'No preinstalled target inspection tool'}
@@ -272,7 +288,7 @@ jobs:
             # Fence compiled CLI paths before any public phoneme exercise or dictionary generation.
             # The file is produced by the already restricted compiler; create the rule once it exists.
             $target=if($arch -eq 'x64'){'x64'}else{'ARM64'}
-            Run-Native $cmake @('-S',$src,'-B',$build,'-G','Visual Studio 17 2022','-A',$target,'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON','-DCMAKE_C_FLAGS=/GS /guard:cf','-DCMAKE_CXX_FLAGS=/GS /guard:cf','-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
+            Run-Native $cmake @('-S',$src,'-B',$build,'-G',$generator,'-A',$target,"-DCMAKE_GENERATOR_INSTANCE=$vs",'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON','-DCMAKE_C_FLAGS=/GS /guard:cf','-DCMAKE_CXX_FLAGS=/GS /guard:cf','-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
             Run-Native $cmake @('--build',$build,'--config','Release','--target','espeak-ng-bin','--parallel','2')
             $exe=@(Get-ChildItem $build -Recurse -Filter espeak-ng.exe -File)
             $dll=@(Get-ChildItem $build -Recurse -Filter espeak-ng.dll -File)
