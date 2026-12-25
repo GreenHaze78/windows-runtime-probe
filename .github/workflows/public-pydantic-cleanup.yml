@@ -29,11 +29,11 @@ jobs:
             $a=@($jobList.jobs|Where-Object {$_.id -eq 160336376153 -and $_.name -eq 'arm64'})
             if($x.Count -ne 1 -or $a.Count -ne 1){throw 'Refuse unverified duplicate dependent job'}
             if($a[0].status -ne 'completed'){
-              $c=Invoke-WebRequest -Uri "$api/runs/$run/cancel" -Headers $headers -Method Post -SkipHttpErrorCheck
+              $c=Invoke-WebRequest -Uri "$api/runs/$run/force-cancel" -Headers $headers -Method Post -SkipHttpErrorCheck
               if($c.StatusCode -notin 202,409){throw 'Redundant run cancellation failed'}
-              Write-Host 'PUBLIC_REDUNDANT_DEPENDENT_RERUN_CANCEL_REQUESTED'
+              Write-Host 'PUBLIC_REDUNDANT_DEPENDENT_RERUN_FORCE_CANCEL_REQUESTED'
             }
-            for($i=0;$i -lt 20;$i++){
+            for($i=0;$i -lt 40;$i++){
               $r=Invoke-RestMethod -Uri "$api/runs/$run" -Headers $headers
               if($r.status -eq 'completed'){break}
               Start-Sleep -Seconds 2
