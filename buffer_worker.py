@@ -217,30 +217,50 @@ def main(root, arch, prompt, sections, print, identity_check):
                     stage='prefill'
                     check(b('OgaGenerator_AppendTokenSequences',P,P,P)(gen,seq))
                     done = b('OgaGenerator_IsDone',C.c_bool,P)
-                    next_token = b('OgaGenerator_GenerateNextToken',P,P)
-                    count_fn = b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
-                    get_data = b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
-                    first = None
+                    terminated=b('OgaGenerator_IsSessionTerminated',C.c_bool,P)
+                    next_token=b('OgaGenerator_GenerateNextToken',P,P)
+                    actual_next=b('OgaGenerator_GetNextTokens',P,P,C.POINTER(TOKEN_PTR),C.POINTER(SZ))
+                    count_fn=b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
+                    get_data=b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
+                    first=None;last_step=None;growth=None;steps=0
+                    eos=False;unexpected=False
                     stage='generate'
                     for _ in range(budget):
-                        if done(gen):
-                            break
+                        if done(gen):break
+                        before=count_fn(gen,0)
                         check(next_token(gen))
-                        if first is None:
-                            first = time.perf_counter() - start
-                    elapsed = time.perf_counter()-start
-                    total = count_fn(gen,0)
-                    if not (n < total <= n+budget):
-                        raise RuntimeError('unexpected generated token count')
-                    data = get_data(gen,0)
-                    if not data:
-                        raise RuntimeError('null output tokens')
+                        steps+=1
+                        if first is None:first=time.perf_counter()-start
+                        # The official v0.20 API supplies the generated token
+                        # separately from the possibly trimmed visible sequence.
+                        raw=TOKEN_PTR();size=SZ()
+                        check(actual_next(gen,C.byref(raw),C.byref(size)))
+                        if size.value!=1 or not raw:raise RuntimeError('Invalid actual next-token batch')
+                        last_step=int(raw[0]) # copy before any next generator call
+                        after=count_fn(gen,0);growth=after-before
+                        finished=bool(done(gen))
+                        if terminated(gen):raise RuntimeError('Unexpected native session termination')
+                        if last_step in (199999,200020):
+                            eos=True
+                            if not finished or growth not in (0,1):raise RuntimeError('Invalid EOS sequence growth')
+                            if growth and int(get_data(gen,0)[after-1])!=last_step:raise RuntimeError('EOS consistency mismatch')
+                            break
+                        if growth!=1 or int(get_data(gen,0)[after-1])!=last_step:
+                            unexpected=True;break
+                        if finished and after<n+budget:
+                            unexpected=True;break
+                    elapsed=time.perf_counter()-start
+                    total=count_fn(gen,0)
+                    if not (n<total<=n+budget):raise RuntimeError('unexpected generated token count')
+                    data=get_data(gen,0)
+                    if not data:raise RuntimeError('null output tokens')
+                    final_token=int(data[total-1])
                     stage='completion'
-                    last_token=int(data[total-1]);eos=last_token in (199999,200020)
-                    if not eos and total-n!=budget:
-                        print('PUBLIC_UNEXPECTED_STOP '+json.dumps({'case_index':case_index,'last_token':last_token,'tokens':total-n}),flush=True)
-                        raise RuntimeError('Decoder stopped without EOS or exact cap')
-                    generated = (TOKEN*(total-n))(*[data[i] for i in range(n,total)])
+                    count=total-n
+                    visible=[int(data[i]) for i in range(n,total)]
+                    if visible and visible[-1] in (199999,200020):visible.pop()
+                    generated=(TOKEN*len(visible))(*visible)
+                    if not generated:raise RuntimeError('empty visible completion')
                     decode = b('OgaTokenizerDecode',P,P,TOKEN_PTR,SZ,P_OUT)
                     answer = take_string(lambda out: decode(tok,generated,len(generated),out))
                     if not answer.strip():
@@ -254,7 +274,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                         'tokens':total-n,'input_tokens':n,'load_seconds':model_load,'tokenize_seconds':tokenize_seconds,
                         'tokens_per_second_including_prefill':(total-n)/elapsed,
                         'first_token_seconds':first,'generation_seconds':elapsed,
-                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':not eos and (total-n)==budget,'eos_observed':eos,'budget':budget,'case_index':case_index}),flush=True)
+                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':not eos and count==budget,'eos_step_observed':eos,'sequence_last_token':final_token,'actual_last_step_token':last_step,'last_step_growth':growth,'generation_steps':steps,'session_terminated':bool(terminated(gen)),'unexpected_finish':unexpected,'budget':budget,'case_index':case_index}),flush=True)
                 except Exception as exc:
                     message=str(exc).lower()
                     reason=('memory' if any(x in message for x in ('memory','alloc','0x8007000e')) else
