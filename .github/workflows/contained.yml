@@ -1,23 +1,23 @@
-name: Public x64 persistent state across native confined worker restarts
+name: Public native read-only source custody qualification
 on:
   push:
-    branches: [public-contained-memory-restart]
+    branches: [public-native-tree-custody-x64]
 permissions:
   contents: read
 concurrency:
   group: public-windows-runtime-qualification
   cancel-in-progress: false
 jobs:
-  contained:
+  custody:
     if: github.event.repository.visibility == 'public'
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Qualify actual contained public CPU inference
+      - name: Verify public synthetic native source custody
         shell: pwsh
         env:
           PROBE_ARCH: x64
-        run: ./stage-contained.ps1
+        run: ./stage-tree.ps1
