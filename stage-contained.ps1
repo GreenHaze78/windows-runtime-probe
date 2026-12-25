@@ -184,61 +184,15 @@ try {
         Fetch ($base+$name) $path
         Verify-Hash $path $pins[$name]
     }
-    # No third-party model Python or custom ops. Only pinned model files staged.
-    # Host network is required for runner orchestration. This first baseline
-    # discloses local inference; no verified offline containment is claimed.
-    $env:ORT_DISABLE_TELEMETRY='1'
-    $env:PYTHONDONTWRITEBYTECODE='1'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'probe.py') -Destination (Join-Path $py 'probe.py')
-    # Add protection only on this disposable runner, scoped to the verified
-    # Python program. Never disable the firewall, NIC or runner control channel.
-    try {
-        $null = Get-Command New-NetFirewallRule -ErrorAction Stop
-        $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
-        if (!$profiles.Count -or @($profiles | Where-Object {$_.Enabled -ne 'True'}).Count) {throw 'Firewall profiles not all enabled'}
-        $ip = (Resolve-DnsName github.com -Type A -ErrorAction Stop | Where-Object IPAddress | Select-Object -First 1 -ExpandProperty IPAddress)
-        if (!$ip){throw 'No public baseline address'}
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'network_witness.py') -Destination (Join-Path $py 'network_witness.py')
-        $witness = Join-Path $py 'network_witness.py'
-        & $exe -I -B $witness $ip
-        if($LASTEXITCODE -ne 0){throw 'No successful baseline TCP witness'}
-        $rule = 'PublicRuntimeProbe-' + [guid]::NewGuid().ToString('N')
-        $null = New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Program $exe -Profile Any -RemoteAddress Any -Protocol Any -Enabled True
-        $effective = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule
-        $filter = $effective | Get-NetFirewallApplicationFilter
-        if($effective.Action -ne 'Block' -or $effective.Direction -ne 'Outbound' -or $effective.Enabled -ne 'True' -or $filter.Program -ne $exe){throw 'Scoped outbound rule is not effective'}
-        & $exe -I -B $witness $ip
-        if($LASTEXITCODE -ne 1){throw 'Direct TCP post-rule denial not demonstrated'}
-        $scopedEgressVerified = $true
-        Write-Host 'Direct process outbound block is effective; same-executable TCP witness was denied after successful baseline. Whole-host offline isolation is NOT established.'
-    } catch {
-        throw ('Process-specific outbound restriction required for this probe: '+$_.Exception.Message)
+    # All public dependencies verified before creating the temporary profile.
+    Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
+    foreach($name in 'contained_probe.py','buffer_worker.py','model-hashes.json'){
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $py $name)
     }
-    $prompt1='Name the color of a clear daytime sky. Answer with one word.'
-    $prompt2='What is 7 plus 5? Answer with a number.'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'supervise.py') -Destination (Join-Path $py 'supervise.py')
-    $index=0
-    foreach($prompt in $prompt1,$prompt2,$prompt1){
-        $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
-        if($free -lt 8GB){throw "Resource floor not met before inference"}
-        $out=Join-Path $stage "probe-$index.log"
-        $cap=[int64][Math]::Min(10GB,$free-2GB)
-        & $exe -I -B (Join-Path $py 'supervise.py') $stage $arch $prompt $out $cap
-        $code=$LASTEXITCODE
-        if($code -ne 0){throw "Inference/exit failed ($code)"}
-        $lines=Get-Content -LiteralPath $out
-        if (@($lines | Where-Object {$_ -eq 'PUBLIC_MEMORY_CONFIG_MODEL_CREATED'}).Count -ne 1 -or @($lines | Where-Object {$_ -eq 'PUBLIC_READ_ONLY_MAPPINGS_CLOSED'}).Count -ne 1 -or @($lines | Where-Object {$_ -eq 'PUBLIC_LOADED_PATHS_MATCH'}).Count -ne 2) {throw 'Memory-only mapping or exact loaded paths not demonstrated'}
-        $index++
-    }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_results.py') -Destination (Join-Path $py 'qualify_results.py')
-    & $exe -I -B (Join-Path $py 'qualify_results.py') $stage
-    if($LASTEXITCODE -ne 0){throw 'Qualification result evidence invalid'}
-    Write-Host ('Three independent processes exited successfully. Local inference; verified scoped direct egress restriction='+$scopedEgressVerified+'; whole-host offline NOT verified.')
-
+    $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
+    if($free -lt 8GB){throw 'Resource floor not met before confined inference'}
+    & $exe -I -B (Join-Path $py 'contained_probe.py') $stage
+    if($LASTEXITCODE -ne 0){throw 'Contained public inference failed'}
 } finally {
-    if ($rule) {
-        $created = Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
-        if ($created) {Remove-NetFirewallRule -Name $rule -ErrorAction Stop}
-    }
     Remove-Item -LiteralPath $stage -Recurse -Force
 }

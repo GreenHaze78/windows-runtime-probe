@@ -75,7 +75,7 @@ class ReadOnlyMapping:
                     raise C.WinError(C.get_last_error())
                 setattr(self,attr,None)
 
-def main(root, arch, prompt):
+def main(root, arch, prompt, sections, print):
     if sys.platform != 'win32' or C.sizeof(P) != 8:
         raise RuntimeError('native 64-bit Windows required')
     k = C.WinDLL('kernel32.dll', winmode=SYSTEM32, use_last_error=True)
@@ -131,7 +131,6 @@ def main(root, arch, prompt):
                 finally:
                     destroy_error(result)
         cleanup = []
-        mapped = []
         def create(name, destroy, *params):
             out = P()
             deleter = b(destroy,None,P)
@@ -154,17 +153,14 @@ def main(root, arch, prompt):
             t0 = time.perf_counter()
             # The exact official public graph uses a single external data file.
             # All assets were independently hash-checked by the staging job.
-            model_root=root/'model'
-            cfg=(model_root/'genai_config.json').read_bytes()
-            tok_cfg=(model_root/'tokenizer_config.json').read_bytes()
-            tok_json=(model_root/'tokenizer.json').read_bytes()
+            cfg=sections['genai_config.json'].bytes()
+            tok_cfg=sections['tokenizer_config.json'].bytes()
+            tok_json=sections['tokenizer.json'].bytes()
             if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):
                 raise RuntimeError('Unexpected public model metadata dimensions')
             config=create('OgaCreateConfigFromBuffer','OgaDestroyConfig',(C.c_char_p,cfg),(SZ,len(cfg)))
-            for name,size,is_graph in [('model.onnx',52118230,True),('model.onnx.data',4856573952,False)]:
-                m=ReadOnlyMapping(k,model_root/name,size)
-                mapped.append(m)
-                api='OgaConfigAddModelData' if is_graph else 'OgaConfigAddExternalInitializerData'
+            for name,api in [('model.onnx','OgaConfigAddModelData'),('model.onnx.data','OgaConfigAddExternalInitializerData')]:
+                m=sections[name]
                 check(b(api,P,P,C.c_char_p,P,SZ)(config,name.encode('ascii'),m.address,m.size))
             check(b('OgaConfigSetTokenizerData',P,P,C.c_char_p,SZ,C.c_char_p,SZ)(
                 config,tok_cfg,len(tok_cfg),tok_json,len(tok_json)))
@@ -231,15 +227,5 @@ def main(root, arch, prompt):
             for destroy, obj in reversed(cleanup):
                 destroy(obj)
             shutdown()
-            for mapping in reversed(mapped):
-                mapping.close()
-        print('PUBLIC_READ_ONLY_MAPPINGS_CLOSED',flush=True)
         print('GENAI_SHUTDOWN_OK',flush=True)
-
-if __name__ == '__main__':
-    if len(sys.argv) != 4:
-        raise SystemExit('usage: probe.py <absolute-stage-directory> <x64|arm64> <public-prompt>')
-    if sys.stdin.buffer.readline(5) != b'RUN\n':
-        raise SystemExit('Public probe must start under the reviewed supervisor gate')
-    main(Path(sys.argv[1]).resolve(strict=True),sys.argv[2],sys.argv[3])
 
