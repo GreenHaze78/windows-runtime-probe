@@ -1,7 +1,7 @@
-name: Public ARM64 Phi-4 generic reasoning prompt evaluation
+name: Public native ARM64 official next-token and 768-context qualification
 on:
   push:
-    branches: [public-phi4-reasoning-prompt-arm64]
+    branches: [public-phi4-context-budget-v3-arm64]
 permissions:
   contents: read
 concurrency:
