@@ -143,11 +143,86 @@ def exercise_delete_denial(root):
             'rename_delete_replace_denial':blocked,'all_handles_closed':True,
             'rename_after_release':True,'private_material':False,'acl_changes':False}
 
+def exercise_full_canonical_ancestry(root):
+    # Full local drive ancestry under canonical volume GUID. This is a
+    # generic temporary public fixture, with no application-specific paths.
+    k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+    D=C.c_uint32;H=C.c_void_p;W=C.c_wchar_p
+    def bind(name,result,args):
+        f=getattr(k,name);f.restype=result;f.argtypes=args;return f
+    create=bind('CreateFileW',H,[W,D,D,H,D,D,H])
+    release=bind('CloseHandle',C.c_int,[H])
+    get_mount=bind('GetVolumeNameForVolumeMountPointW',C.c_int,[W,W,D])
+    final_path=bind('GetFinalPathNameByHandleW',D,[H,W,D,D])
+    file_type=bind('GetFileType',D,[H])
+    volume_info=bind('GetVolumeInformationByHandleW',C.c_int,[H,W,D,C.POINTER(D),C.POINTER(D),C.POINTER(D),W,D])
+    class FILETIME(C.Structure):
+        _fields_=[('lo',D),('hi',D)]
+    class INFO(C.Structure):
+        _fields_=[('attrs',D),('created',FILETIME),('accessed',FILETIME),('modified',FILETIME),
+          ('serial',D),('sizehi',D),('sizelo',D),('links',D),('indexhi',D),('indexlo',D)]
+    get_info=bind('GetFileInformationByHandle',C.c_int,[H,C.POINTER(INFO)])
+    def check(ok):
+        if not ok:raise C.WinError(C.get_last_error())
+    database=root/'full-ancestry'/'profile'/'state.sqlite'
+    database.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute('CREATE TABLE sample(value TEXT)')
+        db.execute('INSERT INTO sample VALUES (?)',('public before',))
+    prefix=C.create_unicode_buffer(80)
+    check(get_mount(database.anchor,prefix,len(prefix)))
+    base=prefix.value
+    assert base.lower().startswith('\\\\?\\volume{') and base.endswith('\\')
+    handles=[];records=[]
+    def identity(h,isdir):
+        data=INFO();check(get_info(h,C.byref(data)))
+        assert not data.attrs&(0x400|0x1000|0x40000|0x400000)
+        assert bool(data.attrs&16)==isdir and data.indexhi|data.indexlo
+        assert isdir or data.links==1
+        return (data.serial,data.indexhi,data.indexlo,data.attrs,None if isdir else data.links)
+    def canonical(h):
+        b=C.create_unicode_buffer(1024);n=final_path(h,b,len(b),1);check(0<n<len(b));return b.value.casefold()
+    try:
+        members=[(base,True)]+[(base+'\\'.join(database.parts[1:i]),i<len(database.parts)) for i in range(2,len(database.parts)+1)]
+        for canonical_name,isdir in members:
+            h=create(canonical_name,0x80000000,3,None,3,0x00200000|(0x02000000 if isdir else 0),None)
+            check(h not in (None,0,C.c_void_p(-1).value));handles.append(h)
+            assert file_type(h)==1
+            assert canonical(h)==canonical_name.casefold()
+            records.append((h,isdir,canonical_name.casefold(),identity(h,isdir)))
+        fs=C.create_unicode_buffer(48);serial=D();flags=D()
+        check(volume_info(handles[0],None,0,C.byref(serial),None,C.byref(flags),fs,len(fs)))
+        assert fs.value.upper()=='NTFS' and flags.value&8
+        assert all(stamp[0]==serial.value for _,_,_,stamp in records)
+        with closing(sqlite3.connect(database.as_uri()+'?mode=rw',uri=True)) as db,db:
+            db.execute('INSERT INTO sample VALUES (?)',('public after',))
+        with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
+            assert db.execute('SELECT value FROM sample').fetchall()==[('public before',),('public after',)]
+        current=C.create_unicode_buffer(80);check(get_mount(database.anchor,current,len(current)))
+        assert current.value.casefold()==base.casefold()
+        for h,isdir,name,stamp in records:
+            assert canonical(h)==name and identity(h,isdir)==stamp
+        try:database.rename(database.with_name('other.sqlite'))
+        except OSError as error:assert error.winerror in (5,32)
+        else:raise RuntimeError('Unexpected rename under full custody')
+    finally:
+        errors=[]
+        for h in reversed(handles):
+            if not release(h):errors.append(C.get_last_error())
+        if errors:raise RuntimeError('Full ancestry handle closure failure')
+    renamed=database.with_name('released.sqlite');database.rename(renamed)
+    assert renamed.is_file()
+    return {'whole_ancestry_handles':len(records),'canonical_volume_guid_match':True,
+            'ordinary_file_identity_stable_after_write':True,'persistent_ntfs_acl_support':True,
+            'drive_mapping_reconfirmed':True,'database_rename_denied_then_allowed':True,
+            'all_handles_released':True,'physical_usb_verified':False,'acl_changes':False}
+
 if __name__=='__main__':
     lane=native_architecture()
     if lane!=os.environ.get('PROBE_ARCH'):raise RuntimeError('Actual native architecture mismatch')
     with TemporaryDirectory(dir=Path(sys.argv[1]),prefix='public-storage-') as temp:
         result=exercise(temp)
         result['live_storage_custody']=exercise_delete_denial(Path(temp))
+        result['full_canonical_ancestry']=exercise_full_canonical_ancestry(Path(temp))
         print('PUBLIC_STORAGE_PRE_CLEANUP '+json.dumps(result),flush=True)
     print('PUBLIC_STORAGE_COMPATIBILITY '+json.dumps(result|{'native_lane':lane,'cleanup':not Path(temp).exists(),'python':sys.version.split()[0],'sqlite':sqlite3.sqlite_version}),flush=True)
