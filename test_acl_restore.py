@@ -34,6 +34,12 @@ def main():
     set_dacl=bind(a,'SetSecurityDescriptorDacl',B,P,B,P,B)
     get_control=bind(a,'GetSecurityDescriptorControl',B,P,C.POINTER(C.c_ushort),C.POINTER(D))
     set_control=bind(a,'SetSecurityDescriptorControl',B,P,C.c_ushort,C.c_ushort)
+    def preview_view(sd):
+        out=W();n=D();check(convert(sd,1,4,C.byref(out),C.byref(n)),'preview DACL string')
+        try:text=out.value
+        finally:localfree(C.cast(out,P))
+        ctl=C.c_ushort();rev=D();check(get_control(sd,C.byref(ctl),C.byref(rev)),'preview DACL control')
+        return text,ctl.value&0x150c
     class Trustee(C.Structure):
         _fields_=[('multiple',P),('operation',D),('form',D),('kind',D),('name',P)]
     class Entry(C.Structure):
@@ -51,7 +57,13 @@ def main():
             # Preserve these existing controls, never change inheritance policy.
             mask=0x1000|0x0400|0x0100
             check(set_control(sd,mask,ctl.value&mask),'retain DACL controls')
+            expected=preview_view(sd)
             check(set_file(str(path),4,sd),'nonpropagating direct file grant')
+            observed=preview_view(raw_descriptor(path))
+            if observed!=expected:
+                print('PUBLIC_PREVIEW_MISMATCH '+json.dumps({'expected':expected,'observed':observed}),flush=True)
+                raise RuntimeError('Merged descriptor preview did not match actual grant')
+            return expected
         finally:localfree(new)
     def restore(path,raw):
         check(set_file(str(path),4,raw),'restore exact saved DACL')
@@ -97,7 +109,8 @@ def main():
                             print('PUBLIC_UNRELATED_DACL_CHANGED '+str(p.relative_to(parent)),flush=True)
                             raise RuntimeError('Unrelated DACL changed')
                     print('PUBLIC_MINIMAL_ACL_SCOPE '+json.dumps({'granted_directories':len(granted),'ungranted_unchanged':sum(not inside(p) for p in all_paths),'total_dacls':len(all_paths)}),flush=True)
-                    completed=True
+                    print('PUBLIC_PREVIEW_MATCH_ALL '+json.dumps({'exact_grant_previews':len(wanted)}),flush=True)
+                completed=True
                 finally:
                     failures=[]
                     for p in reversed(attempted):
