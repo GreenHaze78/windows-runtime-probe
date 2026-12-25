@@ -185,7 +185,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                 try:
                     seq = create('OgaCreateSequences','OgaDestroySequences')
                     template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
-                    policy = "Solve the problem. Give only the numeric answer, or NONE if information is missing." if case_index % 2 == 0 else "Translate only the user's quantitative problem into one exact arithmetic expression. Output only an expression of numbers, + - * / and parentheses. Do not calculate the result; the local calculator will. If information is missing, output NONE."
+                    policy = "Translate the user's quantitative problem into one arithmetic expression. Use parentheses around every intermediate operation so the order is explicit. Use only numbers and + - * / parentheses. Syntax example: ((2 + 3) * 4). Output only the expression, no equals sign, result, units or explanation. If information is missing, output NONE."
                     messages = json.dumps([{'role':'system','content':policy},{'role':'user','content':prompt}]).encode('utf-8')
                     token_start=time.perf_counter()
                     formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
