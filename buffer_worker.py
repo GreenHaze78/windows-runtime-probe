@@ -177,7 +177,7 @@ def main(root, arch, prompt, sections, print, identity_check):
             if device.lower() != 'cpu':
                 raise RuntimeError('CPU provider required, got '+device)
             tok = create('OgaCreateTokenizer','OgaDestroyTokenizer',(P,model))
-            if type(prompt) is not list or not 2<=len(prompt)<=8 or any(type(p) is not str or not p.strip() or len(p)>512 for p in prompt):
+            if type(prompt) is not list or not 2<=len(prompt)<=12 or any(type(p) is not str or not p.strip() or len(p)>512 for p in prompt):
                 raise RuntimeError('Unexpected bounded public test prompts')
             prompts=tuple(prompt)
             base_handles=len(cleanup)
@@ -185,7 +185,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                 try:
                     seq = create('OgaCreateSequences','OgaDestroySequences')
                     template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
-                    messages = json.dumps([{'role':'system','content':'You are a careful assistant. Check calculations, logic and facts before responding. Follow the requested answer format. If uncertain, state uncertainty rather than guessing.'},{'role':'user','content':prompt}]).encode('utf-8')
+                    messages = json.dumps([{'role':'system','content':'Solve each question independently. First give a short calculation, logical check or factual justification. Then put the requested answer alone on the last line prefixed FINAL:. Do not repeat the question. If uncertain, write FINAL: unknown.'},{'role':'user','content':prompt+' For this evaluation, briefly verify your answer, then use FINAL: followed by the requested answer on the last line.'}]).encode('utf-8')
                     token_start=time.perf_counter()
                     formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
                     check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
