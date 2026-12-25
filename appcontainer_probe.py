@@ -62,9 +62,20 @@ def token_info(a,k,process,expected=None):
             require(bind(a,'EqualSid',B,P,P)(actual,expected),'Exact AppContainer SID')
         return {'appcontainer':True,'capability_count':count,'sid_matches':bool(expected)}
     finally:require(close(token),'Close token')
-def child(section,secret,ip):
+def profile_environment(system_root, appdata):
+    root=Path(appdata)
+    if not root.is_absolute() or '\0' in str(root) or '\0' in system_root:raise RuntimeError('Invalid AppContainer directory')
+    temp=str(root/'Temp')
+    # Only documented profile-specific paths, not the caller's environment.
+    env={'SystemRoot':system_root,'WINDIR':system_root,'LOCALAPPDATA':str(root),'TEMP':temp,'TMP':temp}
+    return '\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+def child(section,secret,ip,appdata):
     k,a,_=api();current=bind(k,'GetCurrentProcess',P)()
     observations=token_info(a,k,current)
+    norm=lambda v:os.path.normcase(os.path.normpath(v))
+    declared={'LOCALAPPDATA':appdata,'TEMP':str(Path(appdata)/'Temp'),'TMP':str(Path(appdata)/'Temp')}
+    if any(norm(os.environ.get(k,''))!=norm(v) for k,v in declared.items()):raise RuntimeError('Profile environment path mismatch')
+    observations['profile_environment_matches']=True
     mapv=bind(k,'MapViewOfFile',P,P,D,D,D,S);unmap=bind(k,'UnmapViewOfFile',B,P);close=bind(k,'CloseHandle',B,P)
     addr=require(mapv(section,4,0,0,len(MARK)),'Read-only section view')
     try:
@@ -107,6 +118,12 @@ def parent(root):
         s=W();require(bind(a,'ConvertSidToStringSidW',B,P,C.POINTER(W))(sid,C.byref(s)),'SID string')
         try:sid_text=s.value
         finally:bind(k,'LocalFree',P,P)(C.cast(s,P))
+        folder=P()
+        hr=bind(u,'GetAppContainerFolderPath',C.c_int32,W,C.POINTER(P))(sid_text,C.byref(folder))
+        if hr!=0 or not folder:raise RuntimeError(f'GetAppContainerFolderPath HRESULT {hr:#x}')
+        try:appdata=C.wstring_at(folder)
+        finally:bind(C.WinDLL('ole32.dll',winmode=0x800),'CoTaskMemFree',None,P)(folder)
+        print('PUBLIC_EXACT_PROFILE_ENVIRONMENT_PREPARED',flush=True)
         icacls=Path(os.environ['SystemRoot'])/'System32/icacls.exe'
         for path,grant in ((root,f'*{sid_text}:(RX)'),(app,f'*{sid_text}:(OI)(CI)(RX)')):
             subprocess.run([str(icacls),str(path),'/grant',grant,'/Q'],check=True,capture_output=True,timeout=10)
@@ -143,8 +160,8 @@ def parent(root):
         limits=EXT_LIMIT();limits.basic.flags=0x2000|0x8;limits.basic.active_limit=1
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=out;si.attributes=C.cast(attrs,P)
-        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',str(rh.value),str(secret),ip]))
-        env=C.create_unicode_buffer('SystemRoot='+os.environ['SystemRoot']+'\0WINDIR='+os.environ['SystemRoot']+'\0\0')
+        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',str(rh.value),str(secret),ip,appdata]))
+        env=C.create_unicode_buffer(profile_environment(os.environ['SystemRoot'],appdata))
         proc=bind(k,'CreateProcessW',B,W,W,P,P,B,D,P,W,C.POINTER(SIEX),C.POINTER(PI))
         require(proc(str(exe),cmd,None,None,True,0x00080000|0x4|0x400|0x08000000,env,str(app),C.byref(si),C.byref(pi)),'CreateProcess suspended AppContainer')
         try:
@@ -164,7 +181,7 @@ def parent(root):
             require(close(pi.thread),'close child thread');require(close(pi.process),'close child process')
         # All process handles closed; log read-only via parent, validate exact witness.
       result=json.loads((root/'child.log').read_text(encoding='utf-8').strip())
-      for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer'):
+      for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer','profile_environment_matches'):
           if result.get(field) is not True:raise RuntimeError('Missing witness: '+field)
       if result['capability_count']!=0:raise RuntimeError('Unexpected child capability count')
       print('PUBLIC_CHILD_EVIDENCE '+json.dumps(result),flush=True)
@@ -173,6 +190,6 @@ def parent(root):
       if delete(profile)!=0:raise RuntimeError('Temporary profile cleanup failed')
     print('PUBLIC_TEMPORARY_PROFILE_CLEANED',flush=True)
 if __name__=='__main__':
-    if len(sys.argv)==5 and sys.argv[1]=='--child':child(int(sys.argv[2]),sys.argv[3],sys.argv[4])
+    if len(sys.argv)==6 and sys.argv[1]=='--child':child(int(sys.argv[2]),sys.argv[3],sys.argv[4],sys.argv[5])
     elif len(sys.argv)==2:parent(sys.argv[1])
     else:raise SystemExit('Usage: appcontainer_probe.py <temporary public stage>')
