@@ -103,8 +103,8 @@ try {
 
     Push-Location -LiteralPath $stage
     try {
-        & $exe -I -B (Join-Path $PSScriptRoot 'test_acl_restore.py') $stage $arch
-        if($LASTEXITCODE -ne 0){throw 'Held source direct ACL scope and restoration failed'}
+        & $exe -I -B (Join-Path $PSScriptRoot 'public_durable_record.py') $stage
+        if($LASTEXITCODE -ne 0){throw 'Public durable owner-only record failed'}
     } finally { Pop-Location }
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
