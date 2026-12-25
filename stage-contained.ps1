@@ -2,7 +2,6 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ProgressPreference = 'SilentlyContinue'
 $arch = $env:PROBE_ARCH
-if ($arch -ne 'arm64') { throw 'This distinct buffer API qualification is ARM64 only' }
 if ($arch -notin 'x64','arm64') { throw "Unknown architecture" }
 if (($env:RUNNER_ARCH -ne $arch.ToUpperInvariant()) -or ($env:RUNNER_OS -ne 'Windows')) { throw "Runner architecture mismatch" }
 $sys = Get-CimInstance Win32_OperatingSystem
@@ -146,10 +145,18 @@ try {
         throw 'ARM64 active image imports quarantined hybrid companion; stop for native dependency qualification'
     }
     if ($plan.mode -ne 'licensed_redist_plan' -or $plan.version -ne '14.52.37025') {throw 'Exact qualified application-local redist required'}
-    $vcPins=@{
+    $vcPins= if ($arch -eq 'x64') {
+@{
+      'msvcp140.dll'='59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685'
+      'msvcp140_1.dll'='1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9'
+      'msvcp140_atomic_wait.dll'='8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd'
+    }
+    } else {
+@{
       'msvcp140.dll'='a7e89c59986607f06e0e2089da757b928ab98374f6fa7e67126a1d54e0ed5d91'
       'msvcp140_1.dll'='8a57e9e55018aa5252448409ea99ae04c6f3d52a4dae9afa36673a218b4a6976'
       'msvcp140_atomic_wait.dll'='6b808d89a4a5db1e5ecfdb8300a659f96f14a51b1a897f5534378147f8dfa2e0'
+    }
     }
     if (@($plan.files).Count -ne $vcPins.Count) {throw 'Unexpected VC file count'}
     Write-Host "VC deployment plan: $($plan.mode); version=$($plan.version)" 
@@ -176,53 +183,12 @@ try {
     }
     & $exe -I -B (Join-Path $py 'inspect_pe.py') $stage $arch (Join-Path $env:WINDIR 'System32')
     if($LASTEXITCODE -ne 0){throw 'PE import inventory failed'}
-    $base='https://huggingface.co/microsoft/Phi-4-mini-instruct-onnx/resolve/9b9010e414c555d094141b5bb8da092ebe8f79fa/cpu_and_mobile/cpu-int4-rtn-block-32-acc-level-4/'
-    $pins=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'model-hashes.json') -Raw | ConvertFrom-Json -AsHashtable
-    foreach($name in $pins.Keys) {
-        if($name -notmatch '^[a-z0-9_.]+$'){throw 'Unexpected model name'}
-        $path=Join-Path $model $name
-        Fetch ($base+$name) $path
-        Verify-Hash $path $pins[$name]
-    }
-    # Four exact signed-package build-time libraries are not runtime images.
-    # Move only these verified bytes out of the protected load directory.
-    $buildOnly=@{
-      'onnxruntime.lib'='40a3c29156b63727755af86491d5f9dbd44eb0a46ced687b7441867fa39f524e'
-      'onnxruntime_providers_azure.lib'='9de35c52595027741b9d19158ae9e84e5bcd872ae16acf477ba7533da0ac342c'
-      'onnxruntime_providers_shared.lib'='cc0a97c8983224ad49cdbead5d503f47975adc4290dca21522c1b25f43dcdf3a'
-      'onnxruntime-genai.lib'='14f5d318fb920ca141e603fc4f488324392e93e18e219a2c35b708eeb4e04d34'
-    }
-    $buildDir=Join-Path $stage 'build-only'
-    $null=New-Item -ItemType Directory -Path $buildDir
-    foreach($name in $buildOnly.Keys){
-        $path=Join-Path $bin $name
-        Verify-Hash $path $buildOnly[$name]
-        Move-Item -LiteralPath $path -Destination (Join-Path $buildDir $name)
-    }
-    Write-Host 'Exact four build-only libraries excluded from runtime directory'
-    # Keep the test source distinct from exact interpreter files.
-    $code=Join-Path $stage 'code'
-    $null=New-Item -ItemType Directory -Path $code
-    foreach($name in 'inspect_pe.py','vc_stage.py'){
-        Move-Item -LiteralPath (Join-Path $py $name) -Destination (Join-Path $code $name)
-    }
-    $dbg=Join-Path $py '_remote_debugging.pyd'
-    if (!(Test-Path -LiteralPath $dbg -PathType Leaf)){throw 'Expected publisher debug member not present'}
-    Verify-PE $dbg
-    Verify-Publisher $dbg 'Python Software Foundation'
-    Write-Host "Public publisher debug component quarantined: $((Get-FileHash -LiteralPath $dbg -Algorithm SHA256).Hash)"
-    Move-Item -LiteralPath $dbg -Destination (Join-Path $stage '_remote_debugging.pyd.quarantined')
-    # All public dependencies verified before creating the temporary profile.
     Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
-    foreach($name in 'contained_probe.py','buffer_worker.py','model-hashes.json','split_public_model.py'){
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $code $name)
-    }
-    $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
-    if($free -lt 8GB){throw 'Resource floor not met before confined inference'}
-    & $exe -I -B (Join-Path $PSScriptRoot 'outer_job.py') $stage
-    if($LASTEXITCODE -ne 0){throw 'Nested public runtime qualification failed'}
-    & $exe -I -B (Join-Path $PSScriptRoot 'test_outer_failure.py') $stage
-    if($LASTEXITCODE -ne 0){throw 'Contained public inference failed'}
+    Push-Location -LiteralPath $stage
+    try {
+        & $exe -I -B (Join-Path $PSScriptRoot 'public_nine_trust.py') $stage
+        if($LASTEXITCODE -ne 0){throw 'Public canonical runtime-image trust qualification failed'}
+    } finally { Pop-Location }
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
