@@ -110,7 +110,7 @@ def main():
                             raise RuntimeError('Unrelated DACL changed')
                     print('PUBLIC_MINIMAL_ACL_SCOPE '+json.dumps({'granted_directories':len(granted),'ungranted_unchanged':sum(not inside(p) for p in all_paths),'total_dacls':len(all_paths)}),flush=True)
                     print('PUBLIC_PREVIEW_MATCH_ALL '+json.dumps({'exact_grant_previews':len(wanted)}),flush=True)
-                completed=True
+                    completed=True
                 finally:
                     failures=[]
                     for p in reversed(attempted):
