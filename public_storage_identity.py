@@ -30,7 +30,7 @@ def exercise(root):
     root=Path(root).absolute()
     ancestors=[(str(p),ident(p.lstat(),'dir')) for p in (root,*root.parents)]
     src=root/'input.sqlite';target=root/'new.sqlite';snapshot=root/'snapshot.sqlite';copy=root/'copy.sqlite'
-    with sqlite3.connect(src) as db:
+    with closing(sqlite3.connect(src)) as db, db:
         db.execute('CREATE TABLE sample (id INTEGER PRIMARY KEY, body TEXT)')
         db.executemany('INSERT INTO sample VALUES (?,?)',[(1,'Synthetic α'),(2,'Synthetic β')])
     flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_BINARY',0)
@@ -82,4 +82,5 @@ if __name__=='__main__':
     if lane!=os.environ.get('PROBE_ARCH'):raise RuntimeError('Actual native architecture mismatch')
     with TemporaryDirectory(dir=Path(sys.argv[1]),prefix='public-storage-') as temp:
         result=exercise(temp)
+        print('PUBLIC_STORAGE_PRE_CLEANUP '+json.dumps(result),flush=True)
     print('PUBLIC_STORAGE_COMPATIBILITY '+json.dumps(result|{'native_lane':lane,'cleanup':not Path(temp).exists(),'python':sys.version.split()[0],'sqlite':sqlite3.sqlite_version}),flush=True)
