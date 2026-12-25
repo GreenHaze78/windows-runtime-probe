@@ -1,14 +1,14 @@
-name: Public global named Job supervisor crash and fresh recovery
+name: Public native CPython storage and SQLite compatibility
 on:
   push:
-    branches: [public-named-job-supervisor-crash]
+    branches: [public-cpython-storage-identity]
 permissions:
   contents: read
 concurrency:
   group: public-windows-runtime-qualification
   cancel-in-progress: false
 jobs:
-  failure-x64:
+  storage-x64:
     if: github.event.repository.visibility == 'public'
     runs-on: windows-2025
     timeout-minutes: 10
@@ -16,12 +16,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify kernel crash cleanup and independent named Job recovery
+      - name: Verify synthetic ordinary file identities and SQLite publication
         shell: pwsh
         env:
           PROBE_ARCH: x64
         run: ./stage-tree.ps1
-  failure-arm64:
+  storage-arm64:
     needs: failure-x64
     if: always() && github.event.repository.visibility == 'public'
     runs-on: windows-11-arm
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify kernel crash cleanup and independent named Job recovery
+      - name: Verify synthetic ordinary file identities and SQLite publication
         shell: pwsh
         env:
           PROBE_ARCH: arm64
