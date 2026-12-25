@@ -1,7 +1,7 @@
-name: Public x64 contained memory inference
+name: Public x64 contained pipe and traversal qualification
 on:
   push:
-    branches: [public-contained-phi-qualification]
+    branches: [public-contained-pipe-qualification]
 permissions:
   contents: read
 concurrency:
