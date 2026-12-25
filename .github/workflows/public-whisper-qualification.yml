@@ -27,6 +27,7 @@ jobs:
             'CMakeLists.txt' = '2b2107d35e06dbc564ed6f3637454c0e343eb8b0e6045c4bf8af0bd649bba88d'
             'fixture-1.b64' = '1cebf3244ffe936219fa1e9e09a4a25ed55c9cc98d2211cf1930856909d84611'
             'fixture-10.b64' = 'c006d1dc5576c457125c6f5005551c7140dd0286c67ac804e19e0c8b0c44d43e'
+            'fixture-11.b64' = 'e595cba117324b52159a2b88f4c64c5f6156c42e59ae60e126638067e28bceb5'
             'fixture-2.b64' = '88d7961d42fdfb4ec32ffc2038b8362b98e88d200119b0ee504078b7976f3809'
             'fixture-3.b64' = 'fc4a9f336c5b162e021f434eb44a6f87938deb6a088bf1ee0a36e8fa9754c152'
             'fixture-4.b64' = '08a678d16c927ae1ce2e78ccd384b488b95c32485d283551ee950465084a609a'
@@ -35,11 +36,11 @@ jobs:
             'fixture-7.b64' = '943a4b42221562ba57cc6f9c5abf28802267a42fb3448c07caf20ace191b9cbb'
             'fixture-8.b64' = 'a67c0677d77d7dce8e7495a89294fe6ddbb57c22e479c434e9d8e25c1729b72e'
             'fixture-9.b64' = 'e976bb70e1540cfebdada86503a8c712daaa9c9d5f9acdd161347229cead2b7f'
-            'fixtures.json' = '4717b8121120aeaba7aeb2925624e9a749c186b6d46a7ed4683770a963b4c666'
-            'probe.cpp' = 'bee33e1af5aabe1b0247a43f1fa820d51b2d9eec3382a1edcda4a715f1f90730'
-            'recognizer_abi.cpp' = '01c5817a012a80665795b6c0f1b2ed98aaf84b3230af21b773b520a075d6f763'
+            'fixtures.json' = '327b2bddd3379edb0441e95a5abcd5a34cc68551799af5da6021173d9a3bf380'
+            'probe.cpp' = '6beae90795e9c4c51c00fd12a74503418c69cca9206866a577a280abd476a704'
+            'recognizer_abi.cpp' = 'bee4a89724373e5e34857aeed9e863388410b9d645ed589ec89277273c3dd268'
             'recognizer_abi.h' = 'b2f3830bc73e042615d5c9c0e5a16a2cb7cd6f6816a54527ed1021058c14d251'
-            'stage-and-test.ps1' = '24017f579be271eee4fcb8a4ca5194a694f16944345343bbcf83539bff6d9cf9'
+            'stage-and-test.ps1' = '3aedb86343e2ad0b21159c44a1ab072a3d36b4ecf8ca84b4b5d9036934801ffe'
           }
           foreach($n in $pins.Keys) {
             $actual=(Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -66,6 +67,7 @@ jobs:
             'CMakeLists.txt' = '2b2107d35e06dbc564ed6f3637454c0e343eb8b0e6045c4bf8af0bd649bba88d'
             'fixture-1.b64' = '1cebf3244ffe936219fa1e9e09a4a25ed55c9cc98d2211cf1930856909d84611'
             'fixture-10.b64' = 'c006d1dc5576c457125c6f5005551c7140dd0286c67ac804e19e0c8b0c44d43e'
+            'fixture-11.b64' = 'e595cba117324b52159a2b88f4c64c5f6156c42e59ae60e126638067e28bceb5'
             'fixture-2.b64' = '88d7961d42fdfb4ec32ffc2038b8362b98e88d200119b0ee504078b7976f3809'
             'fixture-3.b64' = 'fc4a9f336c5b162e021f434eb44a6f87938deb6a088bf1ee0a36e8fa9754c152'
             'fixture-4.b64' = '08a678d16c927ae1ce2e78ccd384b488b95c32485d283551ee950465084a609a'
@@ -74,11 +76,11 @@ jobs:
             'fixture-7.b64' = '943a4b42221562ba57cc6f9c5abf28802267a42fb3448c07caf20ace191b9cbb'
             'fixture-8.b64' = 'a67c0677d77d7dce8e7495a89294fe6ddbb57c22e479c434e9d8e25c1729b72e'
             'fixture-9.b64' = 'e976bb70e1540cfebdada86503a8c712daaa9c9d5f9acdd161347229cead2b7f'
-            'fixtures.json' = '4717b8121120aeaba7aeb2925624e9a749c186b6d46a7ed4683770a963b4c666'
-            'probe.cpp' = 'bee33e1af5aabe1b0247a43f1fa820d51b2d9eec3382a1edcda4a715f1f90730'
-            'recognizer_abi.cpp' = '01c5817a012a80665795b6c0f1b2ed98aaf84b3230af21b773b520a075d6f763'
+            'fixtures.json' = '327b2bddd3379edb0441e95a5abcd5a34cc68551799af5da6021173d9a3bf380'
+            'probe.cpp' = '6beae90795e9c4c51c00fd12a74503418c69cca9206866a577a280abd476a704'
+            'recognizer_abi.cpp' = 'bee4a89724373e5e34857aeed9e863388410b9d645ed589ec89277273c3dd268'
             'recognizer_abi.h' = 'b2f3830bc73e042615d5c9c0e5a16a2cb7cd6f6816a54527ed1021058c14d251'
-            'stage-and-test.ps1' = '24017f579be271eee4fcb8a4ca5194a694f16944345343bbcf83539bff6d9cf9'
+            'stage-and-test.ps1' = '3aedb86343e2ad0b21159c44a1ab072a3d36b4ecf8ca84b4b5d9036934801ffe'
           }
           foreach($n in $pins.Keys) {
             $actual=(Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant()

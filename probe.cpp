@@ -169,8 +169,8 @@ int child(const fs::path&root,const std::array<DWORD,5>&expectedModel,const std:
  ULONGLONG start=GetTickCount64();
  m.init(dll,expectedDll);
  std::cout<<"PUBLIC_WHISPER_ABI_VERSION 1 MODEL_READY_MS "<<GetTickCount64()-start<<"\n"<<std::flush;
- const std::array<std::string,10> expected{"what is two plus two","what color is the sky","please open the window","the weather is nice today","please set a timer for five minutes","the computer is connected to the network","the server uses a secure connection","check the address and subnet mask","save the file before closing the program","we can review this answer tomorrow"};
- std::array<std::string,10> first{};unsigned totalEdits=0,totalWords=0,exact=0;
+ const std::array<std::string,11> expected{"what is two plus two","what color is the sky","please open the window","the weather is nice today","please set a timer for five minutes","the computer is connected to the network","the server uses a secure connection","check the address and subnet mask","save the file before closing the program","we can review this answer tomorrow","before you restart the computer save your document close the open applications and confirm that the backup is complete"};
+ std::array<std::string,11> first{};unsigned totalEdits=0,totalWords=0,exact=0;
  for(int pass=0;pass<2;++pass)for(unsigned i=1;i<=expected.size();i++){
   auto raw=read_wav((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
   float p=0;ULONGLONG began=GetTickCount64();auto result=transcript(m,raw,p);auto normalized=normal(result);
@@ -185,7 +185,7 @@ int child(const fs::path&root,const std::array<DWORD,5>&expectedModel,const std:
  ok(file_id(info(model))==expectedModel,"model identity retained");
  PROCESS_MEMORY_COUNTERS_EX pm{};pm.cb=sizeof(pm);ok(GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm),sizeof(pm)),"resource counters");
  std::cout<<"PUBLIC_WHISPER_CLOSE exact="<<exact<<" words="<<totalWords<<" edits="<<totalEdits<<" peakWorking="<<pm.PeakWorkingSetSize<<" peakCommit="<<pm.PeakPagefileUsage<<"\n"<<std::flush;
- return totalEdits*100<=totalWords*15&&exact>=7?0:3;
+ return totalEdits*100<=totalWords*15&&exact>=8?0:3;
 }
 void grant(const std::wstring& path,PSID sid,DWORD access){
  PACL old=nullptr,newAcl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;
@@ -217,9 +217,9 @@ int parent(){
  grant(root.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);grant(childExe.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);
  grant((root/L"ggml-base.en.bin").wstring(),sid,FILE_GENERIC_READ);
  grant(dll.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);
- for(unsigned i=1;i<=10;i++)grant((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring(),sid,FILE_GENERIC_READ);
- Handle exeLease(read_held(childExe.wstring()));std::array<Handle,10> wavLeases;
- for(unsigned i=1;i<=10;i++)wavLeases[i-1].h=read_held((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
+ for(unsigned i=1;i<=11;i++)grant((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring(),sid,FILE_GENERIC_READ);
+ Handle exeLease(read_held(childExe.wstring()));std::array<Handle,11> wavLeases;
+ for(unsigned i=1;i<=11;i++)wavLeases[i-1].h=read_held((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
  Handle negative(read_held((root/L"not-granted.txt").wstring()));
  Handle job(CreateJobObjectW(nullptr,nullptr));ok(job.h!=nullptr,"create job");
  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};limit.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_ACTIVE_PROCESS|JOB_OBJECT_LIMIT_PROCESS_MEMORY;
@@ -245,7 +245,18 @@ int parent(){
   ok(AssignProcessToJobObject(job,process),"assign job");assigned=true;BOOL member=FALSE;ok(IsProcessInJob(process,job,&member)&&member,"job membership");token_check(process,sid);
   std::cout<<"PUBLIC_SUSPENDED_APP_CONTAINER_ZERO_CAPS_JOB_3GIB\n"<<std::flush;
   inRead.close();inWrite.close();outWrite.close();errWrite.close();ok(ResumeThread(thread)!=DWORD(-1),"resume");
-  DWORD wait=WaitForSingleObject(process,240000);if(wait!=WAIT_OBJECT_0){TerminateJobObject(job,9);WaitForSingleObject(process,10000);throw std::runtime_error("bounded child timeout");}
+  DWORD wait=WaitForSingleObject(process,240000);
+  if(wait!=WAIT_OBJECT_0){
+   ok(TerminateJobObject(job,9),"terminate timed-out job");
+   ok(WaitForSingleObject(process,10000)==WAIT_OBJECT_0,"reap timed-out process");
+   JOBOBJECT_BASIC_ACCOUNTING_INFORMATION stopped{};ok(QueryInformationJobObject(job,JobObjectBasicAccountingInformation,&stopped,sizeof(stopped),nullptr),"timeout accounting");
+   ok(stopped.ActiveProcesses==0&&stopped.TotalProcesses==1,"timed-out process closure");
+   drain(outRead,"stdout");drain(errRead,"stderr");
+   std::cout<<"PUBLIC_ASR_TIMEOUT_REAPED active=0 total=1\n"<<std::flush;
+   process.close();thread.close();job.close();hr(DeleteAppContainerProfile(profile.c_str()),"delete timed-out temporary profile");own.n.clear();
+   std::cout<<"PUBLIC_PROFILE_CLEANED\n"<<std::flush;
+   return 6;
+  }
   DWORD exit=0;ok(GetExitCodeProcess(process,&exit),"exit status");
   JOBOBJECT_BASIC_ACCOUNTING_INFORMATION stats{};ok(QueryInformationJobObject(job,JobObjectBasicAccountingInformation,&stats,sizeof(stats),nullptr),"accounting");
   ok(stats.ActiveProcesses==0&&stats.TotalProcesses==1,"no descendant");

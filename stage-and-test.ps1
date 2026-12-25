@@ -122,8 +122,8 @@ try {
  Run-Native $dumpbin[0].FullName @('/EXPORTS',$dllDest)
  Run-Native $dumpbin[0].FullName @('/LOADCONFIG',$dllDest)
  $fixtures=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures.json') -Raw|ConvertFrom-Json
- if(@($fixtures).Count -ne 10){throw 'Unexpected generic input extent'}
- for($i=1;$i -le 10;$i++){
+ if(@($fixtures).Count -ne 11){throw 'Unexpected generic input extent'}
+ for($i=1;$i -le 11;$i++){
   $f=$fixtures[$i-1]
   if($f.file -ne "fixture-$i.b64"){throw 'Unexpected fixture path'}
   $raw=[Convert]::FromBase64String((Get-Content -LiteralPath (Join-Path $PSScriptRoot $f.file) -Raw).Trim())

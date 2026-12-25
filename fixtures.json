@@ -58,5 +58,11 @@
     "expected": "we can review this answer tomorrow",
     "sha256": "0e10506a988a223fab6c05bdc8649f14d92a7e0ccb2f0943b0bb71b5bcb4aa13",
     "bytes": 76364
+  },
+  {
+    "file": "fixture-11.b64",
+    "expected": "before you restart the computer save your document close the open applications and confirm that the backup is complete",
+    "sha256": "d500241c1f7fe54508668ced0cd68bb710d92e32c7253207d144bd3424fe60fd",
+    "bytes": 208364
   }
 ]

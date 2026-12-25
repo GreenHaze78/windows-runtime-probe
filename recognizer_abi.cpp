@@ -30,7 +30,7 @@ int asr_decode(void*context,const int16_t*samples,uint32_t count,char*text,uint3
   std::vector<float> pcm(count);
   for(uint32_t i=0;i<count;++i)pcm[i]=float(samples[i])/32768.0f;
   auto p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-  p.n_threads=2;p.language="en";p.detect_language=false;p.translate=false;p.no_context=true;p.no_timestamps=true;p.single_segment=true;
+  p.n_threads=4;p.audio_ctx=512;p.language="en";p.detect_language=false;p.translate=false;p.no_context=true;p.no_timestamps=true;p.single_segment=true;
   p.print_realtime=false;p.print_progress=false;p.print_timestamps=false;p.print_special=false;
   p.temperature=0;p.temperature_inc=0;p.suppress_blank=true;p.suppress_nst=true;p.max_tokens=128;p.greedy.best_of=1;
   if(whisper_full(state->context,p,pcm.data(),int(count))!=0)return 2;
