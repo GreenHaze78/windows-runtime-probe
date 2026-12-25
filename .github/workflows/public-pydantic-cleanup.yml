@@ -1,0 +1,59 @@
+name: Remove exact temporary public Pydantic transfers
+on:
+  push:
+    branches: [public-pydantic-artifact-cleanup]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cleanup:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - name: Cancel only redundant dependent rerun and delete reviewed exact artifacts
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $api='https://api.github.com/repos/GreenHaze78/windows-runtime-probe/actions'
+          $run=51860428064
+          $sha='2db5e2d05566fd38b99e75a34e99d4bc551ec264'
+          $r=Invoke-RestMethod -Uri "$api/runs/$run" -Headers $headers
+          if($r.id -ne $run -or $r.head_sha -ne $sha -or $r.run_attempt -ne 2){throw 'Refuse unrelated run'}
+          if($r.status -ne 'completed'){
+            $jobList=Invoke-RestMethod -Uri "$api/runs/$run/attempts/2/jobs" -Headers $headers
+            $x=@($jobList.jobs|Where-Object {$_.id -eq 160335412174 -and $_.name -eq 'x64' -and $_.conclusion -eq 'success'})
+            $a=@($jobList.jobs|Where-Object {$_.id -eq 160336376153 -and $_.name -eq 'arm64'})
+            if($x.Count -ne 1 -or $a.Count -ne 1){throw 'Refuse unverified duplicate dependent job'}
+            if($a[0].status -ne 'completed'){
+              $c=Invoke-WebRequest -Uri "$api/runs/$run/cancel" -Headers $headers -Method Post -SkipHttpErrorCheck
+              if($c.StatusCode -notin 202,409){throw 'Redundant run cancellation failed'}
+              Write-Host 'PUBLIC_REDUNDANT_DEPENDENT_RERUN_CANCEL_REQUESTED'
+            }
+            for($i=0;$i -lt 20;$i++){
+              $r=Invoke-RestMethod -Uri "$api/runs/$run" -Headers $headers
+              if($r.status -eq 'completed'){break}
+              Start-Sleep -Seconds 2
+            }
+            if($r.status -ne 'completed'){throw 'Run not yet retired; refuse premature cleanup'}
+          }
+          $items=@(
+            @{id=17876723986;name='public-pydantic-core-arm64';digest='sha256:8a4681942a077f9877c1e1a55c95c2acf6a3249aa66fa87ac0d49d5055a390e3'},
+            @{id=17876958727;name='public-pydantic-core-x64';digest='sha256:5ca43be9f8e6cd6cb62d81a9bf2d0c15800eaf3eeed9a6714f10642507ce29ae'}
+          )
+          foreach($item in $items){
+            $uri="$api/artifacts/$($item.id)"
+            $m=Invoke-RestMethod -Uri $uri -Headers $headers -Method Get
+            if($m.id -ne $item.id -or $m.name -ne $item.name -or $m.digest -ne $item.digest -or $m.workflow_run.id -ne $run -or $m.workflow_run.head_sha -ne $sha){throw 'Refuse unrelated artifact'}
+            $response=Invoke-WebRequest -Uri $uri -Headers $headers -Method Delete
+            if($response.StatusCode -ne 204){throw 'Exact artifact delete failed'}
+            $check=Invoke-WebRequest -Uri $uri -Headers $headers -Method Get -SkipHttpErrorCheck
+            if($check.StatusCode -ne 404){throw 'Exact deletion not confirmed'}
+            Write-Host "PUBLIC_EXACT_ARTIFACT_DELETED $($item.id)"
+          }
+          $remaining=Invoke-RestMethod -Uri "$api/runs/$run/artifacts" -Headers $headers
+          if($remaining.total_count -ne 0){throw 'Unexpected additional artifacts remain for independent review'}
+          Write-Host 'PUBLIC_NO_TRANSFER_ARTIFACTS_REMAIN'
