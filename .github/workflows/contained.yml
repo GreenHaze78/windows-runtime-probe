@@ -1,7 +1,7 @@
 name: Public native read-only source custody qualification
 on:
   push:
-    branches: [public-native-tree-custody-x64]
+    branches: [public-native-tree-custody-arm64]
 permissions:
   contents: read
 concurrency:
@@ -10,7 +10,7 @@ concurrency:
 jobs:
   custody:
     if: github.event.repository.visibility == 'public'
-    runs-on: windows-2025
+    runs-on: windows-11-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -19,5 +19,5 @@ jobs:
       - name: Verify public synthetic native source custody
         shell: pwsh
         env:
-          PROBE_ARCH: x64
+          PROBE_ARCH: arm64
         run: ./stage-tree.ps1
