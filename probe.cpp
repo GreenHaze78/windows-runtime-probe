@@ -60,7 +60,7 @@ void token_check(HANDLE process,PSID expected){
  ok(reinterpret_cast<TOKEN_GROUPS*>(b.data())->GroupCount==0,"zero capabilities");
  GetTokenInformation(t,TokenAppContainerSid,nullptr,0,&size);ok(size>0&&size<65536,"SID size");b.resize(size);
  ok(GetTokenInformation(t,TokenAppContainerSid,b.data(),size,&z),"SID");
- auto sid=reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(b.data())->TokenAppContainerSid;
+ auto sid=reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(b.data())->TokenAppContainer;
  ok(sid&&(!expected||EqualSid(sid,expected)),"exact AppContainer SID");
 }
 void network_denial(){
@@ -182,14 +182,14 @@ void drain(HANDLE h,const char* kind){
  std::cout<<std::flush;
 }
 int parent(){
- ensure_native();fs::path exe=exe_path(),root=exe.parent_path();
+ ensure_native();fs::path exe=exe_path(),root=exe.parent_path(),childExe=root/L"public-sapi-child.exe";
  auto engine=engine_path();Handle engineLease(read_held(engine));auto eid=file_id(info(engineLease));
  std::wstring profile=L"PublicSapiProbe."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64());
  PSID sid=nullptr;hr(CreateAppContainerProfile(profile.c_str(),L"Public SAPI runtime probe",L"Disposable zero capability test",nullptr,0,&sid),"create temporary profile");
  struct Profile{std::wstring n;PSID s;~Profile(){if(s)FreeSid(s);if(!n.empty())DeleteAppContainerProfile(n.c_str());}} own{profile,sid};
- grant(root.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);grant(exe.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);
+ grant(root.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);grant(childExe.wstring(),sid,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE);
  for(unsigned i=1;i<=3;i++)grant((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring(),sid,FILE_GENERIC_READ);
- Handle exeLease(read_held(exe.wstring()));std::array<Handle,3> wavLeases;
+ Handle exeLease(read_held(childExe.wstring()));std::array<Handle,3> wavLeases;
  for(unsigned i=1;i<=3;i++)wavLeases[i-1].h=read_held((root/(L"fixture-"+std::to_wstring(i)+L".wav")).wstring());
  Handle negative(read_held((root/L"not-granted.txt").wstring()));
  Handle job(CreateJobObjectW(nullptr,nullptr));ok(job.h!=nullptr,"create job");
@@ -200,15 +200,17 @@ int parent(){
  ok(actual.BasicLimitInformation.LimitFlags==limit.BasicLimitInformation.LimitFlags&&actual.BasicLimitInformation.ActiveProcessLimit==1&&actual.ProcessMemoryLimit==limit.ProcessMemoryLimit,"job limits");
  Handle inRead,inWrite,outRead,outWrite,errRead,errWrite;pipe_pair(inRead,inWrite,true);pipe_pair(outRead,outWrite,false);pipe_pair(errRead,errWrite,false);
  SECURITY_CAPABILITIES cap{};cap.AppContainerSid=sid;cap.CapabilityCount=0;
- SIZE_T size=0;InitializeProcThreadAttributeList(nullptr,2,0,&size);ok(size>0&&size<65536,"attribute extent");
+ SIZE_T size=0;InitializeProcThreadAttributeList(nullptr,3,0,&size);ok(size>0&&size<65536,"attribute extent");
  std::vector<unsigned char> storage(size);auto list=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
- ok(InitializeProcThreadAttributeList(list,2,0,&size),"attribute list");struct Attr{LPPROC_THREAD_ATTRIBUTE_LIST p;~Attr(){DeleteProcThreadAttributeList(p);}} attr{list};
+ ok(InitializeProcThreadAttributeList(list,3,0,&size),"attribute list");struct Attr{LPPROC_THREAD_ATTRIBUTE_LIST p;~Attr(){DeleteProcThreadAttributeList(p);}} attr{list};
  HANDLE inherit[]{inRead.h,outWrite.h,errWrite.h};
  ok(UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,&cap,sizeof(cap),nullptr,nullptr),"capability attribute");
  ok(UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherit,sizeof(inherit),nullptr,nullptr),"exact inherited handles");
+ DWORD childPolicy=PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+ ok(UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,&childPolicy,sizeof(childPolicy),nullptr,nullptr),"restricted child process policy");
  STARTUPINFOEXW si{};si.StartupInfo.cb=sizeof(si);si.StartupInfo.dwFlags=STARTF_USESTDHANDLES;si.StartupInfo.hStdInput=inRead;si.StartupInfo.hStdOutput=outWrite;si.StartupInfo.hStdError=errWrite;si.lpAttributeList=list;
- std::wstring cmd=quote(exe.wstring())+L" --child";for(DWORD v:eid)cmd+=L" "+std::to_wstring(v);
- PROCESS_INFORMATION pi{};ok(CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,root.c_str(),&si.StartupInfo,&pi),"suspended child");
+ std::wstring cmd=quote(childExe.wstring())+L" --child";for(DWORD v:eid)cmd+=L" "+std::to_wstring(v);
+ PROCESS_INFORMATION pi{};ok(CreateProcessW(childExe.c_str(),cmd.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,root.c_str(),&si.StartupInfo,&pi),"suspended child");
  Handle process(pi.hProcess),thread(pi.hThread);bool assigned=false;
  try{
   ok(AssignProcessToJobObject(job,process),"assign job");assigned=true;BOOL member=FALSE;ok(IsProcessInJob(process,job,&member)&&member,"job membership");token_check(process,sid);

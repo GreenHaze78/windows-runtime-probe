@@ -24,9 +24,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $pins = @{
-            'probe.cpp' = 'd7e55f6e8349a47ef2a36844a4c9246ec35eca7f22b6630e948e52df3278de1a'
-            'CMakeLists.txt' = 'e091c2104f37bccb58f9ae17c644f10696eaf8677c2e932053882cd17f92f36f'
-            'stage-and-test.ps1' = 'd751de9c816d1b4b4718b1de6df046eda80bb3d1a9ac34b3aead2f3e12f17a50'
+            'probe.cpp' = 'fb543810c436b7167d49499dd3cc815c525d32b97a0fb2c909198bd21cd6eb86'
+            'CMakeLists.txt' = 'a63de951c762d5adb980ce118cbc838fda1c5255ea3fa548cc8f2309829974fe'
+            'stage-and-test.ps1' = 'e75e406e02d349dfc15e35aecaac9bacb82fd73566684a4a26ba53e965509ad0'
             'fixtures.json' = '28ac62fa8bf6d3ef2719e94f8e908c9ac60f29cd6c3f0b8dd30b3630d73d5336'
             'fixture-1.b64' = '1cebf3244ffe936219fa1e9e09a4a25ed55c9cc98d2211cf1930856909d84611'
             'fixture-2.b64' = '88d7961d42fdfb4ec32ffc2038b8362b98e88d200119b0ee504078b7976f3809'
@@ -53,9 +53,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $pins = @{
-            'probe.cpp' = 'd7e55f6e8349a47ef2a36844a4c9246ec35eca7f22b6630e948e52df3278de1a'
-            'CMakeLists.txt' = 'e091c2104f37bccb58f9ae17c644f10696eaf8677c2e932053882cd17f92f36f'
-            'stage-and-test.ps1' = 'd751de9c816d1b4b4718b1de6df046eda80bb3d1a9ac34b3aead2f3e12f17a50'
+            'probe.cpp' = 'fb543810c436b7167d49499dd3cc815c525d32b97a0fb2c909198bd21cd6eb86'
+            'CMakeLists.txt' = 'a63de951c762d5adb980ce118cbc838fda1c5255ea3fa548cc8f2309829974fe'
+            'stage-and-test.ps1' = 'e75e406e02d349dfc15e35aecaac9bacb82fd73566684a4a26ba53e965509ad0'
             'fixtures.json' = '28ac62fa8bf6d3ef2719e94f8e908c9ac60f29cd6c3f0b8dd30b3630d73d5336'
             'fixture-1.b64' = '1cebf3244ffe936219fa1e9e09a4a25ed55c9cc98d2211cf1930856909d84611'
             'fixture-2.b64' = '88d7961d42fdfb4ec32ffc2038b8362b98e88d200119b0ee504078b7976f3809'

@@ -80,9 +80,16 @@ try {
  $candidate=Join-Path $test 'public-sapi-probe.exe'
  Copy-Item -LiteralPath $exe[0].FullName -Destination $candidate
  Verify-PE $candidate $true
+ $child=@(Get-ChildItem -LiteralPath $build -Recurse -Filter public-sapi-child.exe -File)
+ if($child.Count -ne 1){throw 'Expected exact public GUI-subsystem child executable'}
+ $childDest=Join-Path $test 'public-sapi-child.exe'
+ Copy-Item -LiteralPath $child[0].FullName -Destination $childDest
+ Verify-PE $childDest $true
  if(!$dumpbin){throw 'No existing native PE inspection'}
  Run-Native $dumpbin[0].FullName @('/DEPENDENTS',$candidate)
  Run-Native $dumpbin[0].FullName @('/LOADCONFIG',$candidate)
+ Run-Native $dumpbin[0].FullName @('/HEADERS',$childDest)
+ Run-Native $dumpbin[0].FullName @('/LOADCONFIG',$childDest)
  $fixtures=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures.json') -Raw|ConvertFrom-Json
  if(@($fixtures).Count -ne 3){throw 'Unexpected generic input extent'}
  for($i=1;$i -le 3;$i++){
