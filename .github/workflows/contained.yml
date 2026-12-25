@@ -1,7 +1,7 @@
-name: Public scoped AppContainer ACL restoration qualification
+name: Public direct non-inheritable AppContainer ACL restoration
 on:
   push:
-    branches: [public-acl-restore-x64]
+    branches: [public-direct-acl-restore-x64]
 permissions:
   contents: read
 concurrency:
