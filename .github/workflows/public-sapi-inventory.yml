@@ -1,0 +1,155 @@
+name: Public built-in SAPI local recognizer inventory
+on:
+  push:
+    branches: [public-sapi-inventory]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Read only local SAPI machine registration and signed native images
+        shell: pwsh
+        env:
+          EXPECTED: x64
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          $ProgressPreference='SilentlyContinue'
+          $expected=if($env:EXPECTED -eq 'x64'){'X64'}else{'Arm64'}
+          $runtime=[Runtime.InteropServices.RuntimeInformation]
+          $os=$runtime::OSArchitecture.ToString()
+          $process=$runtime::ProcessArchitecture.ToString()
+          $sys=Get-CimInstance Win32_OperatingSystem
+          $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          Write-Host "PUBLIC_HOST OS=$os Process=$process Runner=$env:RUNNER_ARCH RAM=$([int64]$sys.TotalVisibleMemorySize*1024) Available=$([int64]$sys.FreePhysicalMemory*1024) Disk=$($drive.AvailableFreeSpace)"
+          if($os -ne $expected -or $process -ne $expected -or $env:RUNNER_OS -ne 'Windows'){throw 'Native Windows architecture refused'}
+          function Read-PE($p){
+            $f=[IO.File]::OpenRead($p);$br=[IO.BinaryReader]::new($f)
+            try{
+              if($br.ReadUInt16() -ne 0x5a4d){throw 'MZ missing'}
+              $f.Position=0x3c;$off=$br.ReadUInt32();if($off -gt $f.Length-24){throw 'Invalid PE'}
+              $f.Position=$off;if($br.ReadUInt32() -ne 0x4550){throw 'PE missing'}
+              return ('0x{0:x4}' -f $br.ReadUInt16())
+            }finally{$br.Dispose();$f.Dispose()}
+          }
+          $reg=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+          $rows=@()
+          try{
+            foreach($kind in 'Speech','Speech_OneCore'){
+              $key=$reg.OpenSubKey("SOFTWARE\Microsoft\$kind\Recognizers\Tokens",$false)
+              if($null -eq $key){Write-Host "PUBLIC_TOKEN_ROOT_MISSING $kind";continue}
+              try{
+                foreach($name in $key.GetSubKeyNames()){
+                  if($name -notmatch '^[A-Za-z0-9_.-]{1,120}$'){continue}
+                  $t=$key.OpenSubKey($name,$false);$a=$t.OpenSubKey('Attributes',$false)
+                  try{
+                    $lang=if($a){[string]$a.GetValue('Language','')}else{''}
+                    $clsid=[string]$t.GetValue('CLSID','')
+                    $r=[ordered]@{kind=$kind;name=$name;language=$lang;clsid=$clsid;eligible=$false;localImage=$null;sha256=$null;pe=$null;signature=$null}
+                    if($kind -eq 'Speech' -and $lang -match '(^|;)0*409($|;)' -and $clsid -match '^\{[0-9a-fA-F-]{36}\}$'){
+                      $k=$reg.OpenSubKey("SOFTWARE\Classes\CLSID\$clsid\InprocServer32",$false)
+                      if($k){
+                        try{
+                          $p=[Environment]::ExpandEnvironmentVariables([string]$k.GetValue('','')).Trim('"')
+                          if([IO.Path]::IsPathFullyQualified($p) -and (Test-Path -LiteralPath $p -PathType Leaf)){
+                            $p=[IO.Path]::GetFullPath($p)
+                            if($p.StartsWith($env:WINDIR+'\',[StringComparison]::OrdinalIgnoreCase) -or $p.StartsWith($env:CommonProgramFiles+'\Microsoft Shared\Speech\',[StringComparison]::OrdinalIgnoreCase)){
+                              $sig=Get-AuthenticodeSignature -LiteralPath $p
+                              $r.localImage=$p;$r.pe=Read-PE $p;$r.sha256=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant();$r.signature=[string]$sig.Status
+                              $wanted=if($env:EXPECTED -eq 'x64'){'0x8664'}else{'0xaa64'}
+                              $r.eligible=$sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match 'Microsoft Corporation' -and $r.pe -eq $wanted
+                            }
+                          }
+                        }finally{$k.Dispose()}
+                      }
+                    }
+                    $rows+=,$r
+                  }finally{if($a){$a.Dispose()};$t.Dispose()}
+                }
+              }finally{$key.Dispose()}
+            }
+          }finally{$reg.Dispose()}
+          Write-Host ('PUBLIC_NATIVE_SAPI_INVENTORY '+($rows|ConvertTo-Json -Depth 4 -Compress -AsArray))
+          $qualified=@($rows|Where-Object {$_.eligible})
+          Write-Host "PUBLIC_ELIGIBLE_PREINSTALLED_TOKENS $($qualified.Count)"
+          # No recognizer creation in this read-only inventory. Exact eligible
+          # token and signed native images must be established before testing.
+  arm64:
+    if: github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 8
+    steps:
+      - name: Read only local SAPI machine registration and signed native images
+        shell: pwsh
+        env:
+          EXPECTED: arm64
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          $ProgressPreference='SilentlyContinue'
+          $expected=if($env:EXPECTED -eq 'x64'){'X64'}else{'Arm64'}
+          $runtime=[Runtime.InteropServices.RuntimeInformation]
+          $os=$runtime::OSArchitecture.ToString()
+          $process=$runtime::ProcessArchitecture.ToString()
+          $sys=Get-CimInstance Win32_OperatingSystem
+          $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          Write-Host "PUBLIC_HOST OS=$os Process=$process Runner=$env:RUNNER_ARCH RAM=$([int64]$sys.TotalVisibleMemorySize*1024) Available=$([int64]$sys.FreePhysicalMemory*1024) Disk=$($drive.AvailableFreeSpace)"
+          if($os -ne $expected -or $process -ne $expected -or $env:RUNNER_OS -ne 'Windows'){throw 'Native Windows architecture refused'}
+          function Read-PE($p){
+            $f=[IO.File]::OpenRead($p);$br=[IO.BinaryReader]::new($f)
+            try{
+              if($br.ReadUInt16() -ne 0x5a4d){throw 'MZ missing'}
+              $f.Position=0x3c;$off=$br.ReadUInt32();if($off -gt $f.Length-24){throw 'Invalid PE'}
+              $f.Position=$off;if($br.ReadUInt32() -ne 0x4550){throw 'PE missing'}
+              return ('0x{0:x4}' -f $br.ReadUInt16())
+            }finally{$br.Dispose();$f.Dispose()}
+          }
+          $reg=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+          $rows=@()
+          try{
+            foreach($kind in 'Speech','Speech_OneCore'){
+              $key=$reg.OpenSubKey("SOFTWARE\Microsoft\$kind\Recognizers\Tokens",$false)
+              if($null -eq $key){Write-Host "PUBLIC_TOKEN_ROOT_MISSING $kind";continue}
+              try{
+                foreach($name in $key.GetSubKeyNames()){
+                  if($name -notmatch '^[A-Za-z0-9_.-]{1,120}$'){continue}
+                  $t=$key.OpenSubKey($name,$false);$a=$t.OpenSubKey('Attributes',$false)
+                  try{
+                    $lang=if($a){[string]$a.GetValue('Language','')}else{''}
+                    $clsid=[string]$t.GetValue('CLSID','')
+                    $r=[ordered]@{kind=$kind;name=$name;language=$lang;clsid=$clsid;eligible=$false;localImage=$null;sha256=$null;pe=$null;signature=$null}
+                    if($kind -eq 'Speech' -and $lang -match '(^|;)0*409($|;)' -and $clsid -match '^\{[0-9a-fA-F-]{36}\}$'){
+                      $k=$reg.OpenSubKey("SOFTWARE\Classes\CLSID\$clsid\InprocServer32",$false)
+                      if($k){
+                        try{
+                          $p=[Environment]::ExpandEnvironmentVariables([string]$k.GetValue('','')).Trim('"')
+                          if([IO.Path]::IsPathFullyQualified($p) -and (Test-Path -LiteralPath $p -PathType Leaf)){
+                            $p=[IO.Path]::GetFullPath($p)
+                            if($p.StartsWith($env:WINDIR+'\',[StringComparison]::OrdinalIgnoreCase) -or $p.StartsWith($env:CommonProgramFiles+'\Microsoft Shared\Speech\',[StringComparison]::OrdinalIgnoreCase)){
+                              $sig=Get-AuthenticodeSignature -LiteralPath $p
+                              $r.localImage=$p;$r.pe=Read-PE $p;$r.sha256=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant();$r.signature=[string]$sig.Status
+                              $wanted=if($env:EXPECTED -eq 'x64'){'0x8664'}else{'0xaa64'}
+                              $r.eligible=$sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match 'Microsoft Corporation' -and $r.pe -eq $wanted
+                            }
+                          }
+                        }finally{$k.Dispose()}
+                      }
+                    }
+                    $rows+=,$r
+                  }finally{if($a){$a.Dispose()};$t.Dispose()}
+                }
+              }finally{$key.Dispose()}
+            }
+          }finally{$reg.Dispose()}
+          Write-Host ('PUBLIC_NATIVE_SAPI_INVENTORY '+($rows|ConvertTo-Json -Depth 4 -Compress -AsArray))
+          $qualified=@($rows|Where-Object {$_.eligible})
+          Write-Host "PUBLIC_ELIGIBLE_PREINSTALLED_TOKENS $($qualified.Count)"
+          # No recognizer creation in this read-only inventory. Exact eligible
+          # token and signed native images must be established before testing.
