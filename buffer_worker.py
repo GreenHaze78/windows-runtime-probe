@@ -2,6 +2,7 @@
 # Run with matching native CPython embedded distribution.
 import ctypes as C
 import json
+import hashlib
 import os
 import sys
 import time
@@ -155,6 +156,14 @@ def main(root, arch, prompt, sections, print, identity_check):
             # The exact official public graph uses a single external data file.
             # All assets were independently hash-checked by the staging job.
             cfg=sections['genai_config.json'].bytes()
+            if hashlib.sha256(cfg).hexdigest()!='0fcfa1e663f2bc867f8dc62fae65dd0924f0a4d68b43d1234df742dd19171470':
+                raise RuntimeError('Unexpected original public GenAI config')
+            bounded=json.loads(cfg);bounded['search']['max_length']=768
+            cfg=(json.dumps(bounded,sort_keys=True,indent=2)+'\n').encode('ascii')
+            config_pin=hashlib.sha256(cfg).hexdigest()
+            if config_pin!='d50954648c7fd00ac3b7de550bcbf17478dd338c81c0d2b18fcf70101d27d6df':
+                raise RuntimeError('Unexpected derived bounded public config')
+            print('PUBLIC_BOUNDED_CONFIG_768 '+config_pin,flush=True)
             tok_cfg=sections['tokenizer_config.json'].bytes()
             tok_json=sections['tokenizer.json'].bytes()
             if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):
@@ -177,47 +186,81 @@ def main(root, arch, prompt, sections, print, identity_check):
             if device.lower() != 'cpu':
                 raise RuntimeError('CPU provider required, got '+device)
             tok = create('OgaCreateTokenizer','OgaDestroyTokenizer',(P,model))
-            if type(prompt) is not list or not 2<=len(prompt)<=8 or any(type(p) is not str or not p.strip() or len(p)>512 for p in prompt):
+            if type(prompt) is not list or len(prompt)!=8 or any(type(p) is not str or not p.strip() or len(p)>4096 for p in prompt):
                 raise RuntimeError('Unexpected bounded public test prompts')
             prompts=tuple(prompt)
             base_handles=len(cleanup)
             for case_index,prompt in enumerate(prompts):
+                budget=48 if case_index%2==0 else 128
+                stage="tokenize"
+                print("PUBLIC_CASE_STAGE "+json.dumps({"case_index":case_index,"stage":stage,"budget":budget}),flush=True)
                 try:
                     seq = create('OgaCreateSequences','OgaDestroySequences')
                     template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
-                    messages = json.dumps([{'role':'system','content':'You are a careful assistant. Check calculations, logic and facts before responding. Follow the requested answer format. If uncertain, state uncertainty rather than guessing.'},{'role':'user','content':prompt}]).encode('utf-8')
+                    policy = "Answer directly and accurately. If information is missing, say so. Give a concise explanation when asked, and use only the supplied record for contextual questions."
+                    messages = json.dumps([{'role':'system','content':policy},{'role':'user','content':prompt}]).encode('utf-8')
                     token_start=time.perf_counter()
                     formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
                     check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
                     tokenize_seconds=time.perf_counter()-token_start
                     n = b('OgaSequencesGetSequenceCount',SZ,P,SZ)(seq,0)
-                    if not (0 < n <= 512):
+                    if not (0 < n <= 640 and n+budget<=768):
                         raise RuntimeError('unexpected input token count')
+                    if case_index>=6 and n<=384:raise RuntimeError('Long-context case did not exceed the existing private 384-token window')
+                    stage='create-generator'
+                    print('PUBLIC_CASE_STAGE '+json.dumps({'case_index':case_index,'stage':stage,'input_tokens':n}),flush=True)
                     parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
-                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+64)))
+                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+budget)))
                     check(b('OgaGeneratorParamsSetSearchBool',P,P,C.c_char_p,C.c_bool)(parms,b'do_sample',False))
                     gen = create('OgaCreateGenerator','OgaDestroyGenerator',(P,model),(P,parms))
                     start = time.perf_counter()
+                    stage='prefill'
                     check(b('OgaGenerator_AppendTokenSequences',P,P,P)(gen,seq))
                     done = b('OgaGenerator_IsDone',C.c_bool,P)
-                    next_token = b('OgaGenerator_GenerateNextToken',P,P)
-                    count_fn = b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
-                    get_data = b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
-                    first = None
-                    for _ in range(64):
-                        if done(gen):
-                            break
+                    terminated=b('OgaGenerator_IsSessionTerminated',C.c_bool,P)
+                    next_token=b('OgaGenerator_GenerateNextToken',P,P)
+                    actual_next=b('OgaGenerator_GetNextTokens',P,P,C.POINTER(TOKEN_PTR),C.POINTER(SZ))
+                    count_fn=b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
+                    get_data=b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
+                    first=None;last_step=None;growth=None;steps=0
+                    eos=False;unexpected=False
+                    stage='generate'
+                    for _ in range(budget):
+                        if done(gen):break
+                        before=count_fn(gen,0)
                         check(next_token(gen))
-                        if first is None:
-                            first = time.perf_counter() - start
-                    elapsed = time.perf_counter()-start
-                    total = count_fn(gen,0)
-                    if not (n < total <= n+64):
-                        raise RuntimeError('unexpected generated token count')
-                    data = get_data(gen,0)
-                    if not data:
-                        raise RuntimeError('null output tokens')
-                    generated = (TOKEN*(total-n))(*[data[i] for i in range(n,total)])
+                        steps+=1
+                        if first is None:first=time.perf_counter()-start
+                        # The official v0.20 API supplies the generated token
+                        # separately from the possibly trimmed visible sequence.
+                        raw=TOKEN_PTR();size=SZ()
+                        check(actual_next(gen,C.byref(raw),C.byref(size)))
+                        if size.value!=1 or not raw:raise RuntimeError('Invalid actual next-token batch')
+                        last_step=int(raw[0]) # copy before any next generator call
+                        after=count_fn(gen,0);growth=after-before
+                        finished=bool(done(gen))
+                        if terminated(gen):raise RuntimeError('Unexpected native session termination')
+                        if last_step in (199999,200020):
+                            eos=True
+                            if not finished or growth not in (0,1):raise RuntimeError('Invalid EOS sequence growth')
+                            if growth and int(get_data(gen,0)[after-1])!=last_step:raise RuntimeError('EOS consistency mismatch')
+                            break
+                        if growth!=1 or int(get_data(gen,0)[after-1])!=last_step:
+                            unexpected=True;break
+                        if finished and after<n+budget:
+                            unexpected=True;break
+                    elapsed=time.perf_counter()-start
+                    total=count_fn(gen,0)
+                    if not (n<total<=n+budget):raise RuntimeError('unexpected generated token count')
+                    data=get_data(gen,0)
+                    if not data:raise RuntimeError('null output tokens')
+                    final_token=int(data[total-1])
+                    stage='completion'
+                    count=total-n
+                    visible=[int(data[i]) for i in range(n,total)]
+                    if visible and visible[-1] in (199999,200020):visible.pop()
+                    generated=(TOKEN*len(visible))(*visible)
+                    if not generated:raise RuntimeError('empty visible completion')
                     decode = b('OgaTokenizerDecode',P,P,TOKEN_PTR,SZ,P_OUT)
                     answer = take_string(lambda out: decode(tok,generated,len(generated),out))
                     if not answer.strip():
@@ -231,7 +274,14 @@ def main(root, arch, prompt, sections, print, identity_check):
                         'tokens':total-n,'input_tokens':n,'load_seconds':model_load,'tokenize_seconds':tokenize_seconds,
                         'tokens_per_second_including_prefill':(total-n)/elapsed,
                         'first_token_seconds':first,'generation_seconds':elapsed,
-                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':(total-n)==64,'case_index':case_index}),flush=True)
+                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':not eos and count==budget,'eos_step_observed':eos,'sequence_last_token':final_token,'actual_last_step_token':last_step,'last_step_growth':growth,'generation_steps':steps,'session_terminated':bool(terminated(gen)),'unexpected_finish':unexpected,'budget':budget,'case_index':case_index}),flush=True)
+                except Exception as exc:
+                    message=str(exc).lower()
+                    reason=('memory' if any(x in message for x in ('memory','alloc','0x8007000e')) else
+                            'sequence' if any(x in message for x in ('sequence','token','decoder','eos')) else
+                            'other')
+                    print('PUBLIC_CASE_FAILURE '+json.dumps({'case_index':case_index,'stage':stage,'reason':reason,'kind':type(exc).__name__}),flush=True)
+                    raise
                 finally:
                     # Each case has a fresh independent sequence, parameters
                     # and generator. Do not reuse context or KV between cases.
