@@ -63,14 +63,36 @@ void token_check(HANDLE process,PSID expected){
  auto sid=reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(b.data())->TokenAppContainer;
  ok(sid&&(!expected||EqualSid(sid,expected)),"exact AppContainer SID");
 }
-void network_denial(){
+int connect_result(const sockaddr_in& a){
+ SOCKET sk=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+ if(sk==INVALID_SOCKET)return WSAGetLastError();
+ u_long one=1;if(ioctlsocket(sk,FIONBIO,&one)==SOCKET_ERROR){int e=WSAGetLastError();closesocket(sk);return e;}
+ int c=connect(sk,reinterpret_cast<const sockaddr*>(&a),sizeof(a));int e=c==0?0:WSAGetLastError();
+ if(e==WSAEWOULDBLOCK||e==WSAEINPROGRESS){
+  fd_set w,x;FD_ZERO(&w);FD_ZERO(&x);FD_SET(sk,&w);FD_SET(sk,&x);timeval delay{5,0};
+  const int ready=select(0,nullptr,&w,&x,&delay);
+  if(ready==0)e=WSAETIMEDOUT;
+  else if(ready==SOCKET_ERROR)e=WSAGetLastError();
+  else {int z=sizeof(e);if(getsockopt(sk,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&e),&z)==SOCKET_ERROR)e=WSAGetLastError();}
+ }
+ closesocket(sk);return e;
+}
+std::wstring parent_network_baseline(){
+ WSADATA data{};ok(WSAStartup(MAKEWORD(2,2),&data)==0,"baseline winsock");
+ addrinfoW hints{};hints.ai_family=AF_INET;hints.ai_socktype=SOCK_STREAM;hints.ai_protocol=IPPROTO_TCP;
+ addrinfoW* infos=nullptr;int r=GetAddrInfoW(L"github.com",L"443",&hints,&infos);
+ if(r!=0||!infos){WSACleanup();throw std::runtime_error("generic public baseline resolution refused");}
+ auto a=*reinterpret_cast<sockaddr_in*>(infos->ai_addr);FreeAddrInfoW(infos);
+ wchar_t address[INET_ADDRSTRLEN];ok(InetNtopW(AF_INET,&a.sin_addr,address,INET_ADDRSTRLEN)!=nullptr,"numeric destination");
+ int error=connect_result(a);WSACleanup();if(error!=0)throw std::runtime_error("generic public parent TCP baseline failed "+std::to_string(error));
+ std::cout<<"PUBLIC_PARENT_TCP_BASELINE_OK\n";return address;
+}
+void network_denial(const std::wstring& ip){
  WSADATA data{};ok(WSAStartup(MAKEWORD(2,2),&data)==0,"winsock");
- SOCKET s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
- if(s==INVALID_SOCKET){int e=WSAGetLastError();WSACleanup();ok(e==WSAEACCES,"socket denied by policy");std::cout<<"PUBLIC_TCP_DENIED socket=10013\n";return;}
- u_long one=1;ioctlsocket(s,FIONBIO,&one);
- sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(443);InetPtonW(AF_INET,L"1.1.1.1",&a.sin_addr);
- int c=connect(s,reinterpret_cast<sockaddr*>(&a),sizeof(a)),e=WSAGetLastError();closesocket(s);WSACleanup();
- ok(c==SOCKET_ERROR&&e==WSAEACCES,"actual outbound TCP must be denied");
+ sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(443);ok(InetPtonW(AF_INET,ip.c_str(),&a.sin_addr)==1,"numeric destination");
+ int error=connect_result(a);WSACleanup();
+ std::cout<<"PUBLIC_CHILD_TCP_RESULT "<<error<<"\n"<<std::flush;
+ if(error!=WSAEACCES)throw std::runtime_error("actual outbound TCP must be denied (WSA="+std::to_string(error)+")");
  std::cout<<"PUBLIC_TCP_DENIED connect=10013\n";
 }
 std::vector<unsigned char> read_wav(const std::wstring& path){
@@ -141,11 +163,11 @@ std::wstring recognize(const std::vector<unsigned char>& pcm,const std::array<DW
  hr(stream->Close(),"close memory stream");
  if(noSpeech)return L"";return out;
 }
-int child(const fs::path& root,const std::array<DWORD,5>& engine){
+int child(const fs::path& root,const std::array<DWORD,5>& engine,const std::wstring& ip){
  ensure_native();token_check(GetCurrentProcess(),nullptr);BOOL member=FALSE;ok(IsProcessInJob(GetCurrentProcess(),nullptr,&member)&&member,"child in job");
  HANDLE bad=CreateFileW((root/L"not-granted.txt").c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
  if(bad!=INVALID_HANDLE_VALUE){CloseHandle(bad);throw std::runtime_error("non-granted test file readable");}
- ok(GetLastError()==ERROR_ACCESS_DENIED,"non-granted read denial");std::cout<<"PUBLIC_FILE_DENIED 5\n";network_denial();
+ ok(GetLastError()==ERROR_ACCESS_DENIED,"non-granted read denial");std::cout<<"PUBLIC_FILE_DENIED 5\n";network_denial(ip);
  hr(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED),"COM init");
  struct ComExit{~ComExit(){CoUninitialize();}} done;
  unsigned transcripts=0,exact=0;const std::array<std::wstring,3> expected{L"what is two plus two",L"what color is the sky",L"please open the window"};
@@ -183,7 +205,7 @@ void drain(HANDLE h,const char* kind){
 }
 int parent(){
  ensure_native();fs::path exe=exe_path(),root=exe.parent_path(),childExe=root/L"public-sapi-child.exe";
- auto engine=engine_path();Handle engineLease(read_held(engine));auto eid=file_id(info(engineLease));
+ const auto ip=parent_network_baseline();auto engine=engine_path();Handle engineLease(read_held(engine));auto eid=file_id(info(engineLease));
  std::wstring profile=L"PublicSapiProbe."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64());
  PSID sid=nullptr;hr(CreateAppContainerProfile(profile.c_str(),L"Public SAPI runtime probe",L"Disposable zero capability test",nullptr,0,&sid),"create temporary profile");
  struct Profile{std::wstring n;PSID s;~Profile(){if(s)FreeSid(s);if(!n.empty())DeleteAppContainerProfile(n.c_str());}} own{profile,sid};
@@ -209,7 +231,7 @@ int parent(){
  DWORD childPolicy=PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
  ok(UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,&childPolicy,sizeof(childPolicy),nullptr,nullptr),"restricted child process policy");
  STARTUPINFOEXW si{};si.StartupInfo.cb=sizeof(si);si.StartupInfo.dwFlags=STARTF_USESTDHANDLES;si.StartupInfo.hStdInput=inRead;si.StartupInfo.hStdOutput=outWrite;si.StartupInfo.hStdError=errWrite;si.lpAttributeList=list;
- std::wstring cmd=quote(childExe.wstring())+L" --child";for(DWORD v:eid)cmd+=L" "+std::to_wstring(v);
+ std::wstring cmd=quote(childExe.wstring())+L" --child "+quote(ip);for(DWORD v:eid)cmd+=L" "+std::to_wstring(v);
  PROCESS_INFORMATION pi{};ok(CreateProcessW(childExe.c_str(),cmd.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,root.c_str(),&si.StartupInfo,&pi),"suspended child");
  Handle process(pi.hProcess),thread(pi.hThread);bool assigned=false;
  try{
@@ -229,6 +251,6 @@ int parent(){
 }
 int wmain(int argc,wchar_t**argv){try{
  if(argc==1)return parent();
- if(argc==7&&wcscmp(argv[1],L"--child")==0){std::array<DWORD,5> e{};for(unsigned i=0;i<5;i++)e[i]=std::stoul(argv[i+2]);return child(fs::path(exe_path()).parent_path(),e);}
+ if(argc==8&&wcscmp(argv[1],L"--child")==0){std::array<DWORD,5> e{};for(unsigned i=0;i<5;i++)e[i]=std::stoul(argv[i+3]);return child(fs::path(exe_path()).parent_path(),e,argv[2]);}
  throw std::runtime_error("usage refused");
  }catch(const std::exception& e){std::cerr<<"PUBLIC_SAPI_FAILURE "<<e.what()<<"\n"<<std::flush;return 5;}}

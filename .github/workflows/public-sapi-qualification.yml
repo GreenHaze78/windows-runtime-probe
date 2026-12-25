@@ -24,7 +24,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $pins = @{
-            'probe.cpp' = 'fb543810c436b7167d49499dd3cc815c525d32b97a0fb2c909198bd21cd6eb86'
+            'probe.cpp' = 'b82125828431f8ec1f2ca8c7f0ac2b9c82f741813877726f0b183fe28603e7bb'
             'CMakeLists.txt' = 'a63de951c762d5adb980ce118cbc838fda1c5255ea3fa548cc8f2309829974fe'
             'stage-and-test.ps1' = 'e75e406e02d349dfc15e35aecaac9bacb82fd73566684a4a26ba53e965509ad0'
             'fixtures.json' = '28ac62fa8bf6d3ef2719e94f8e908c9ac60f29cd6c3f0b8dd30b3630d73d5336'
@@ -37,7 +37,7 @@ jobs:
           }
           & ./stage-and-test.ps1
   arm64:
-    if: github.event.repository.visibility == 'public'
+    if: always() && github.event.repository.visibility == 'public'
     needs: x64
     runs-on: windows-11-arm
     timeout-minutes: 15
@@ -53,7 +53,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $pins = @{
-            'probe.cpp' = 'fb543810c436b7167d49499dd3cc815c525d32b97a0fb2c909198bd21cd6eb86'
+            'probe.cpp' = 'b82125828431f8ec1f2ca8c7f0ac2b9c82f741813877726f0b183fe28603e7bb'
             'CMakeLists.txt' = 'a63de951c762d5adb980ce118cbc838fda1c5255ea3fa548cc8f2309829974fe'
             'stage-and-test.ps1' = 'e75e406e02d349dfc15e35aecaac9bacb82fd73566684a4a26ba53e965509ad0'
             'fixtures.json' = '28ac62fa8bf6d3ef2719e94f8e908c9ac60f29cd6c3f0b8dd30b3630d73d5336'
