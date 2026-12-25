@@ -184,14 +184,42 @@ try {
         Fetch ($base+$name) $path
         Verify-Hash $path $pins[$name]
     }
+    # Four exact signed-package build-time libraries are not runtime images.
+    # Move only these verified bytes out of the protected load directory.
+    $buildOnly=@{
+      'onnxruntime.lib'='40a3c29156b63727755af86491d5f9dbd44eb0a46ced687b7441867fa39f524e'
+      'onnxruntime_providers_azure.lib'='9de35c52595027741b9d19158ae9e84e5bcd872ae16acf477ba7533da0ac342c'
+      'onnxruntime_providers_shared.lib'='cc0a97c8983224ad49cdbead5d503f47975adc4290dca21522c1b25f43dcdf3a'
+      'onnxruntime-genai.lib'='14f5d318fb920ca141e603fc4f488324392e93e18e219a2c35b708eeb4e04d34'
+    }
+    $buildDir=Join-Path $stage 'build-only'
+    $null=New-Item -ItemType Directory -Path $buildDir
+    foreach($name in $buildOnly.Keys){
+        $path=Join-Path $bin $name
+        Verify-Hash $path $buildOnly[$name]
+        Move-Item -LiteralPath $path -Destination (Join-Path $buildDir $name)
+    }
+    Write-Host 'Exact four build-only libraries excluded from runtime directory'
+    # Keep the test source distinct from exact interpreter files.
+    $code=Join-Path $stage 'code'
+    $null=New-Item -ItemType Directory -Path $code
+    foreach($name in 'inspect_pe.py','vc_stage.py'){
+        Move-Item -LiteralPath (Join-Path $py $name) -Destination (Join-Path $code $name)
+    }
+    $dbg=Join-Path $py '_remote_debugging.pyd'
+    if (!(Test-Path -LiteralPath $dbg -PathType Leaf)){throw 'Expected publisher debug member not present'}
+    Verify-PE $dbg
+    Verify-Publisher $dbg 'Python Software Foundation'
+    Write-Host "Public publisher debug component quarantined: $((Get-FileHash -LiteralPath $dbg -Algorithm SHA256).Hash)"
+    Move-Item -LiteralPath $dbg -Destination (Join-Path $stage '_remote_debugging.pyd.quarantined')
     # All public dependencies verified before creating the temporary profile.
     Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
     foreach($name in 'contained_probe.py','buffer_worker.py','model-hashes.json','split_public_model.py'){
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $py $name)
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $code $name)
     }
     $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
     if($free -lt 8GB){throw 'Resource floor not met before confined inference'}
-    & $exe -I -B (Join-Path $py 'contained_probe.py') $stage
+    & $exe -I -B (Join-Path $code 'contained_probe.py') $stage
     if($LASTEXITCODE -ne 0){throw 'Contained public inference failed'}
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force

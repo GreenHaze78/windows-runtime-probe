@@ -1,7 +1,7 @@
-name: Public ARM64 contained split model qualification
+name: Public ARM64 exact six GiB process memory cap qualification
 on:
   push:
-    branches: [public-arm64-contained-split-qualification]
+    branches: [public-arm64-contained-six-gib-cap]
 permissions:
   contents: read
 concurrency:
