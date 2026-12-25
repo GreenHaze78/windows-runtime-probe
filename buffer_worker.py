@@ -177,25 +177,27 @@ def main(root, arch, prompt, sections, print, identity_check):
             if device.lower() != 'cpu':
                 raise RuntimeError('CPU provider required, got '+device)
             tok = create('OgaCreateTokenizer','OgaDestroyTokenizer',(P,model))
-            if type(prompt) is not list or not 2<=len(prompt)<=12 or any(type(p) is not str or not p.strip() or len(p)>512 for p in prompt):
+            if type(prompt) is not list or len(prompt)!=8 or any(type(p) is not str or not p.strip() or len(p)>4096 for p in prompt):
                 raise RuntimeError('Unexpected bounded public test prompts')
             prompts=tuple(prompt)
             base_handles=len(cleanup)
             for case_index,prompt in enumerate(prompts):
+                budget=48 if case_index<4 else 128
                 try:
                     seq = create('OgaCreateSequences','OgaDestroySequences')
                     template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
-                    policy = "Translate the user's quantitative problem into one arithmetic expression. Use parentheses around every intermediate operation so the order is explicit. Use only numbers and + - * / parentheses. Syntax example: ((2 + 3) * 4). Output only the expression, no equals sign, result, units or explanation. If information is missing, output NONE."
+                    policy = "Answer directly and accurately. If information is missing, say so. Give a concise explanation when asked, and use only the supplied record for contextual questions."
                     messages = json.dumps([{'role':'system','content':policy},{'role':'user','content':prompt}]).encode('utf-8')
                     token_start=time.perf_counter()
                     formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
                     check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
                     tokenize_seconds=time.perf_counter()-token_start
                     n = b('OgaSequencesGetSequenceCount',SZ,P,SZ)(seq,0)
-                    if not (0 < n <= 512):
+                    if not (0 < n <= 640 and n+budget<=768):
                         raise RuntimeError('unexpected input token count')
+                    if case_index%4==3 and n<=384:raise RuntimeError('Long-context case did not exceed the existing private 384-token window')
                     parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
-                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+48)))
+                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+budget)))
                     check(b('OgaGeneratorParamsSetSearchBool',P,P,C.c_char_p,C.c_bool)(parms,b'do_sample',False))
                     gen = create('OgaCreateGenerator','OgaDestroyGenerator',(P,model),(P,parms))
                     start = time.perf_counter()
@@ -205,7 +207,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                     count_fn = b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
                     get_data = b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
                     first = None
-                    for _ in range(48):
+                    for _ in range(budget):
                         if done(gen):
                             break
                         check(next_token(gen))
@@ -213,11 +215,13 @@ def main(root, arch, prompt, sections, print, identity_check):
                             first = time.perf_counter() - start
                     elapsed = time.perf_counter()-start
                     total = count_fn(gen,0)
-                    if not (n < total <= n+48):
+                    if not (n < total <= n+budget):
                         raise RuntimeError('unexpected generated token count')
                     data = get_data(gen,0)
                     if not data:
                         raise RuntimeError('null output tokens')
+                    eos=int(data[total-1]) in (199999,200020)
+                    if not eos and total-n!=budget:raise RuntimeError('Decoder stopped without EOS or exact cap')
                     generated = (TOKEN*(total-n))(*[data[i] for i in range(n,total)])
                     decode = b('OgaTokenizerDecode',P,P,TOKEN_PTR,SZ,P_OUT)
                     answer = take_string(lambda out: decode(tok,generated,len(generated),out))
@@ -232,7 +236,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                         'tokens':total-n,'input_tokens':n,'load_seconds':model_load,'tokenize_seconds':tokenize_seconds,
                         'tokens_per_second_including_prefill':(total-n)/elapsed,
                         'first_token_seconds':first,'generation_seconds':elapsed,
-                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':(total-n)==48,'case_index':case_index}),flush=True)
+                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':not eos and (total-n)==budget,'eos_observed':eos,'budget':budget,'case_index':case_index}),flush=True)
                 finally:
                     # Each case has a fresh independent sequence, parameters
                     # and generator. Do not reuse context or KV between cases.
