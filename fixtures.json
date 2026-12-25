@@ -1,0 +1,20 @@
+[
+  {
+    "file": "fixture-1.b64",
+    "expected": "what is two plus two",
+    "sha256": "6276a422ceec624b3a51baee5ae3f857ae10e9d341fe8aadaefc1e302f569473",
+    "bytes": 52844
+  },
+  {
+    "file": "fixture-2.b64",
+    "expected": "what color is the sky",
+    "sha256": "4ae41db7686e3a70c0f96b0c375922ff1678d31919cd5870d69665d12ec09c25",
+    "bytes": 49376
+  },
+  {
+    "file": "fixture-3.b64",
+    "expected": "please open the window",
+    "sha256": "8eefd749dad75731ddb128a7073decd4095f419f4282ed6a122d72e71012fa71",
+    "bytes": 58284
+  }
+]

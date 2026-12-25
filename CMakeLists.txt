@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.21)
+project(public_sapi_probe LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+add_executable(public-sapi-probe probe.cpp)
+target_compile_options(public-sapi-probe PRIVATE /GS /guard:cf /W3)
+target_link_options(public-sapi-probe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(public-sapi-probe PRIVATE sapi ole32 shlwapi userenv advapi32 ws2_32)
