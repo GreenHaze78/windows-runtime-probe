@@ -20,8 +20,10 @@ def main():
         def start(job):
             nonlocal child
             job.start(exe,['-I','-B',source/'orphan_parent.py',base],base,env)
-            end=time.monotonic()+8
+            end=time.monotonic()+20
             while not (base/'pid').exists():
+                if (base/'failure').is_file():raise RuntimeError('Explicit descendant fixture failed '+(base/'failure').read_text(encoding='ascii'))
+                if job.wait(job.pi.process,0)==0:raise RuntimeError('Fixture parent exited before descendant witness')
                 if time.monotonic()>end:raise TimeoutError('Descendant did not start')
                 time.sleep(.05)
             pid=int((base/'pid').read_text(encoding='ascii'))
