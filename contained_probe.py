@@ -5,8 +5,8 @@ Only one temporary app-specific profile and temporary test directory grants.
 import ctypes as C
 import hashlib, errno, msvcrt, threading, json, os, socket, subprocess, sys, time, uuid
 from pathlib import Path
-PUBLIC_PROMPTS=["Compute (17 × 6) − 9. Answer only the integer.","Three runners finish: Jae ahead of Kira, Mira ahead of Jae. Who finished first? Answer with the name only.","In Python, x=0; for i in range(4): x += i*i. What integer does print(x) output? Answer only the integer.","What is the IPv4 network address for 192.0.2.66/26? Answer only the address.","A computer can reach a known server IP but cannot resolve the server's domain name. Which protocol/service should be checked first? Answer only its three-letter abbreviation.","A claim says the capital of Canada is Toronto. Correct the claim: answer only the city.","Alex puts 8 screws in a box, gives away 3, adds 2, then removes 4. How many remain? Answer only the integer.","Compute (23 × 7) − 11. Answer only the integer.","What does this valid Python code print?\ns = 1\nfor n in range(1, 4):\n    s *= n\nprint(s)\nAnswer only the integer.","What is the IPv4 network address for 198.51.100.99/27? Answer only the address.","A claim says Sydney is the capital of Australia. Correct the claim. Answer only the city.","Compute (17 × 6) − 9. Answer only the integer."]
-PUBLIC_CASES=["arithmetic","ordering","python","network","troubleshooting","fact_correction","context","holdout_arithmetic","holdout_python","holdout_network","holdout_fact","independent_repeat"]
+PUBLIC_PROMPTS=["A store has 18 boxes with 7 items in each box. It sells 23 items then receives 9 more. How many items are in stock?","A store has 18 boxes with 7 items in each box. It sells 23 items then receives 9 more. How many items are in stock?","Four workshop groups each have 13 students. Six students leave, then the remaining students are split equally into two rooms. How many students are in each room?","Four workshop groups each have 13 students. Six students leave, then the remaining students are split equally into two rooms. How many students are in each room?","A $120 item is discounted by 25 percent, then a $9 fee is added. What is the final total in dollars?","A $120 item is discounted by 25 percent, then a $9 fee is added. What is the final total in dollars?","A cyclist travels 18 kilometers per hour for 2.5 hours and then 7 more kilometers. How far in kilometers did the cyclist travel?","A cyclist travels 18 kilometers per hour for 2.5 hours and then 7 more kilometers. How far in kilometers did the cyclist travel?","A recipe needs 3/4 cup of oats per batch. How many cups are required for 6 batches? Give the exact decimal or fraction.","A recipe needs 3/4 cup of oats per batch. How many cups are required for 6 batches? Give the exact decimal or fraction.","A team has 8 volunteers and buys some boxes of supplies for 12 dollars. How many items did they buy?","A team has 8 volunteers and buys some boxes of supplies for 12 dollars. How many items did they buy?"]
+PUBLIC_CASES=["inventory-direct","inventory-planner","workshop-direct","workshop-planner","discount-direct","discount-planner","distance-direct","distance-planner","recipe-direct","recipe-planner","ambiguous-direct","ambiguous-planner"]
 
 from contextlib import ExitStack
 sys.path.insert(0,str(Path(__file__).absolute().parent))
@@ -505,17 +505,9 @@ def parent(root):
       responses=[json.loads(line) for line in lines if line.startswith('{') and '"answer"' in line]
       if len(responses)!=len(PUBLIC_PROMPTS) or any(r['case_index']!=i or r['prompt']!=PUBLIC_PROMPTS[i] or not r['finished'] for i,r in enumerate(responses)):
           raise RuntimeError('Bounded independent response suite incomplete')
-      expected=['93','mira','14','192.0.2.64','dns','ottawa','3','150','6','198.51.100.96','canberra','93']
-      scores=[]
       for i,r in enumerate(responses):
-          last=r['answer'].strip().splitlines()[-1].strip()
-          final=last[6:].strip() if last.casefold().startswith('final:') else None
-          exact=final is not None and final.casefold().rstrip('.')==expected[i]
-          scores.append(exact)
-          print('PUBLIC_CASE_RESULT '+json.dumps({'case':PUBLIC_CASES[i],'exact_match':exact,'strict_final':final,**r}),flush=True)
-      repeated=responses[0]['answer']==responses[-1]['answer']
-      print('PUBLIC_REASONING_SCORE '+json.dumps({'distinct_exact_pass':sum(scores[:-1]),'distinct_total':len(scores)-1,'original_exact_pass':sum(scores[:7]),'original_total':7,'heldout_exact_pass':sum(scores[7:-1]),'heldout_total':4,'repeat_exact_byte_match':repeated,'token_caps_reached':sum(r['token_cap_reached'] for r in responses)}),flush=True)
-      if not repeated:raise RuntimeError('Independent deterministic repeat differed')
+          print('PUBLIC_CASE_RESULT '+json.dumps({'case':PUBLIC_CASES[i],**r}),flush=True)
+      print('PUBLIC_EXPRESSION_PROBE '+json.dumps({'completed_cases':len(responses),'token_caps_reached':sum(r['token_cap_reached'] for r in responses),'mode_order':'direct,planner'}),flush=True)
       result=json.loads(lines[-1])
       for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer','profile_environment_matches'):
           if result.get(field) is not True:raise RuntimeError('Missing witness: '+field)
