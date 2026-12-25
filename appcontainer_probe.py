@@ -66,7 +66,7 @@ def profile_environment(system_root, appdata, seed=None):
     root=Path(appdata)
     if not root.is_absolute() or '\0' in str(root) or '\0' in system_root or (seed is not None and (not Path(seed).is_absolute() or '\0' in seed)):raise RuntimeError('Invalid AppContainer directory')
     temp=str(root/'Temp')
-    # Only documented profile-specific paths, not the caller's environment.
+    # The native reroute appends Packages/<profile>/AC to the local-data seed.
     env={'SystemRoot':system_root,'WINDIR':system_root,'LOCALAPPDATA':seed if seed is not None else str(root),'TEMP':temp,'TMP':temp}
     return '\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
 def child_output(value):
@@ -179,9 +179,14 @@ def parent(root):
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=out;si.attributes=C.cast(attrs,P)
         pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',str(rh.value),str(secret),ip,appdata]))
-        # Isolate the previous initialization failure: retain restricted
-        # child creation and job readback, but restore the profile-only seed.
-        env=C.create_unicode_buffer(profile_environment(os.environ['SystemRoot'],appdata))
+        # The previous actual child showed a duplicated Packages/<profile>/AC
+        # suffix. Derive the single local-data base from the documented API
+        # path instead of inheriting any caller environment variables.
+        profile_path=Path(appdata)
+        if profile_path.name.casefold()!='ac' or profile_path.parent.parent.name.casefold()!='packages':
+            raise RuntimeError('Unexpected profile path structure')
+        base=str(profile_path.parent.parent.parent)
+        env=C.create_unicode_buffer(profile_environment(os.environ['SystemRoot'],appdata,base))
         proc=bind(k,'CreateProcessW',B,W,W,P,P,B,D,P,W,C.POINTER(SIEX),C.POINTER(PI))
         require(proc(str(exe),cmd,None,None,True,0x00080000|0x4|0x400|0x08000000,env,str(app),C.byref(si),C.byref(pi)),'CreateProcess suspended AppContainer')
         try:
