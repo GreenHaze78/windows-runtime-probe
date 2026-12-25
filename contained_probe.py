@@ -250,8 +250,10 @@ def child(entries,secret,ip,appdata,root,nonce):
             if len(values)!=len(pairs):raise RuntimeError('Duplicate custody key')
             return values
         frame=json.loads(line,object_pairs_hook=unique)
-        if set(frame)!={'op','nonce','receipt'} or frame['op']!='custody' or frame['nonce']!=nonce or len(nonce)!=32:raise RuntimeError('Invalid inherited readiness challenge')
+        if set(frame)!={'op','nonce','receipt','prompt'} or frame['op']!='custody' or frame['nonce']!=nonce or len(nonce)!=32:raise RuntimeError('Invalid inherited readiness challenge')
         receipt=frame['receipt']
+        prompt=frame['prompt']
+        if not isinstance(prompt,str) or len(prompt)>256 or not prompt.startswith('The recorded test word is '):raise RuntimeError('Invalid public prompt')
     child_output('PUBLIC_DISTINCT_PIPE_HANDSHAKE')
     observations=token_info(a,k,current)
     norm=lambda v:os.path.normcase(os.path.normpath(v))
@@ -268,6 +270,11 @@ def child(entries,secret,ip,appdata,root,nonce):
     except PermissionError as e:
         child_output('PUBLIC_FILE_DENIED '+json.dumps(permission_witness(e,(5,))))
     else:raise RuntimeError('Non-granted file was readable')
+    try:
+        with (Path(root)/'public-state.sqlite3').open('rb') as f:f.read(1)
+    except PermissionError as e:
+        child_output('PUBLIC_STATE_DB_DENIED '+json.dumps(permission_witness(e,(5,))))
+    else:raise RuntimeError('Parent state database was readable by worker')
     try:
         with socket.create_connection((ip,443),timeout=5):pass
     except PermissionError as e:
@@ -289,14 +296,36 @@ def child(entries,secret,ip,appdata,root,nonce):
         if set(sections)!=set(('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')):raise RuntimeError('Missing sections')
         child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
         child_output('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED')
-        main(Path(root),'x64','Name the color of a clear daytime sky. Answer with one word.',sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
+        main(Path(root),'x64',prompt,sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
     finally:
         for section in reversed(list(sections.values())):section.close()
     child_output('PUBLIC_READ_ONLY_MAPPINGS_CLOSED')
     child_output(json.dumps(observations|{'section_read':True,'section_write_denied':True,'non_granted_file_denied':True,'direct_tcp_denied':True,'clean_mapping_close':True}))
-def parent(root):
+def parent(root,phase):
     k,a,u=api();root=Path(root).resolve(strict=True);app=root/'python';code=root/'code';exe=app/'pythonw.exe';script=code/'contained_probe.py'
     if not exe.is_file() or not script.is_file():raise RuntimeError('Pinned GUI-subsystem interpreter and probe required')
+    import sqlite3, secrets
+    db=root/'public-state.sqlite3'
+    choices=('COBALT','AMBER','VIOLET')
+    if phase=='learn':
+        if db.exists():raise RuntimeError('Unexpected preexisting test state')
+        token=secrets.choice(choices)
+        with sqlite3.connect(db) as conn:
+            conn.execute('CREATE TABLE memory (name TEXT PRIMARY KEY, value TEXT NOT NULL, confirmed INTEGER NOT NULL, writer INTEGER NOT NULL)')
+            conn.execute('INSERT INTO memory VALUES (?,?,?,?)',('test-word',token,0,os.getpid()))
+            conn.commit()
+        conn.close()
+    elif phase=='recall':
+        if not db.is_file():raise RuntimeError('Persistent state absent')
+        with sqlite3.connect(db) as conn:
+            if conn.execute('PRAGMA integrity_check').fetchall()!=[('ok',)]:raise RuntimeError('Persistent state corrupted')
+            rows=conn.execute('SELECT value,confirmed,writer FROM memory WHERE name=?',('test-word',)).fetchall()
+        conn.close()
+        if len(rows)!=1 or rows[0][0] not in choices or rows[0][1]!=1 or rows[0][2]==os.getpid():raise RuntimeError('Prior independent committed state missing')
+        token=rows[0][0]
+        print('PUBLIC_FRESH_PARENT_REOPENED_COMMITTED_STATE '+json.dumps({'writer':rows[0][2],'reader':os.getpid()}),flush=True)
+    else:raise RuntimeError('Invalid phase')
+    prompt='The recorded test word is '+token+'. Reply with that exact word only.'
     print('PUBLIC_GUI_SUBSYSTEM_WORKER_SELECTED',flush=True)
     secret=root/'not-granted.txt';secret.write_bytes(b'public synthetic non-granted file')
     if secret.read_bytes()!=b'public synthetic non-granted file':raise RuntimeError('Synthetic parent baseline read failed')
@@ -328,15 +357,21 @@ def parent(root):
         # Parent retains read-only file handles and section objects through
         # confirmed child exit. Child never receives model directory access.
         pins=json.loads((code/'model-hashes.json').read_text())
-        from split_public_model import main as split_model
-        derived=split_model(root/'model')
-        if set(derived)!={'public-split.onnx','public-part-00.bin','public-part-01.bin'}:raise RuntimeError('Unexpected split set')
+        if phase=='learn':
+            from split_public_model import main as split_model
+            derived=split_model(root/'model')
+            if set(derived)!={'public-split.onnx','public-part-00.bin','public-part-01.bin'}:raise RuntimeError('Unexpected split set')
+            for name in ('model.onnx','model.onnx.data'):
+                (root/'model'/name).unlink()
+        else:
+            derived={'public-split.onnx':(52119269,'948cff63a701eaa6bf682a510b1cf2a090211a821fa3b9121eaf2fcf50ddddc4'),'public-part-00.bin':(3214159872,'c1af786395c6755a68edfed02b4d01315080babce12d833699c3e5c4bcfb3c0c'),'public-part-01.bin':(1642414080,'93e09df99ae10b6bf690f100e872add2088036c986f9d0a0eaced086338711e8')}
+            combined=hashlib.sha256()
+            for name in ('public-part-00.bin','public-part-01.bin'):
+                with (root/'model'/name).open('rb') as f:
+                    for chunk in iter(lambda:f.read(1024*1024),b''):combined.update(chunk)
+            if combined.hexdigest()!=pins['model.onnx.data']:raise RuntimeError('Restart split aggregate mismatch')
         pins.update({name:row[1] for name,row in derived.items()})
-        # Remove only the disposable staged publisher originals after verified
-        # lossless transformation, so the worker cannot depend on a >4GiB file.
-        for name in ('model.onnx','model.onnx.data'):
-            (root/'model'/name).unlink()
-            del pins[name]
+        for name in ('model.onnx','model.onnx.data'):del pins[name]
         if set(p.name for p in (root/'model').iterdir())!=set(pins) or any(p.stat().st_size>=2**32 for p in (root/'model').iterdir()):
             raise RuntimeError('Unexpected split-only public storage inventory')
         print('PUBLIC_SPLIT_ONLY_DIRECTORY_ALL_FILES_UNDER_4GIB',flush=True)
@@ -458,7 +493,7 @@ def parent(root):
             readers=[threading.Thread(target=supervised_drain,args=(h,n),daemon=True) for h,n in ((parent_out,'child.log'),(parent_err,'stderr.log'))]
             for thread in readers:thread.start()
             if bind(k,'ResumeThread',D,P)(pi.thread)==0xffffffff:raise OSError(C.get_last_error(),'resume child')
-            frame=(json.dumps({'op':'custody','nonce':nonce,'receipt':receipt},separators=(',',':'))+'\n').encode('utf-8')
+            frame=(json.dumps({'op':'custody','nonce':nonce,'receipt':receipt,'prompt':prompt},separators=(',',':'))+'\n').encode('utf-8')
             if len(frame)>16384:raise RuntimeError('Unbounded custody frame')
             offset=0
             while offset<len(frame):
@@ -487,7 +522,7 @@ def parent(root):
             require(close(pi.thread),'close child thread');require(close(pi.process),'close child process')
         # All process handles closed; log read-only via parent, validate exact witness.
       lines=(root/'child.log').read_text(encoding='utf-8').splitlines()
-      for prefix in ('PUBLIC_DISTINCT_PIPE_HANDSHAKE','PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC ','PUBLIC_PROFILE_ENVIRONMENT_MATCH','PUBLIC_READ_ONLY_SECTION_WITNESS','PUBLIC_FILE_DENIED ','PUBLIC_TCP_DENIED '):
+      for prefix in ('PUBLIC_DISTINCT_PIPE_HANDSHAKE','PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC ','PUBLIC_PROFILE_ENVIRONMENT_MATCH','PUBLIC_READ_ONLY_SECTION_WITNESS','PUBLIC_FILE_DENIED ','PUBLIC_STATE_DB_DENIED ','PUBLIC_TCP_DENIED '):
           witnesses=[line for line in lines if line.startswith(prefix)]
           if len(witnesses)!=1:raise RuntimeError('Exact child witness missing: '+prefix)
           print(witnesses[0],flush=True)
@@ -500,7 +535,7 @@ def parent(root):
       if len(id_lines)!=3:raise RuntimeError('Missing exact runtime identity witnesses')
       for line in id_lines:print(line,flush=True)
       responses=[json.loads(line) for line in lines if line.startswith('{') and '"answer"' in line]
-      if len(responses)!=1 or responses[0]['answer'].strip().casefold().rstrip('.')!='blue' or not responses[0]['finished']:raise RuntimeError('Actual response failed')
+      if len(responses)!=1 or responses[0]['answer'].strip().casefold().rstrip('.')!=token.casefold() or not responses[0]['finished']:raise RuntimeError('Actual response failed')
       print('PUBLIC_CONTAINED_INFERENCE '+json.dumps(responses[0]),flush=True)
       result=json.loads(lines[-1])
       for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer','profile_environment_matches'):
@@ -511,6 +546,14 @@ def parent(root):
     finally:
       if delete(profile)!=0:raise RuntimeError('Temporary profile cleanup failed')
     print('PUBLIC_TEMPORARY_PROFILE_CLEANED',flush=True)
+    if phase=='learn':
+        with sqlite3.connect(db) as conn:
+            conn.execute('UPDATE memory SET confirmed=1 WHERE name=? AND value=?',('test-word',token))
+            conn.commit()
+        conn.close()
+        print('PUBLIC_STATE_CONFIRMED_COMMITTED_AND_CLOSED',flush=True)
+    else:
+        print('PUBLIC_RESTART_RECALL_AND_SHUTDOWN_VERIFIED',flush=True)
 if __name__=='__main__':
     if len(sys.argv)==8 and sys.argv[1]=='--child':
         try:child(json.loads(sys.argv[2]),sys.argv[3],sys.argv[4],sys.argv[5],sys.argv[6],sys.argv[7])
@@ -521,5 +564,5 @@ if __name__=='__main__':
             raise SystemExit(1)
         finally:
             if _out is not None:_out.close()
-    elif len(sys.argv)==2:parent(sys.argv[1])
+    elif len(sys.argv)==3:parent(sys.argv[1],sys.argv[2])
     else:raise SystemExit('Usage: appcontainer_probe.py <temporary public stage>')

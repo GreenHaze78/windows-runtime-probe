@@ -1,7 +1,7 @@
-name: Public x64 exact six GiB process memory cap qualification
+name: Public x64 persistent state across native confined worker restarts
 on:
   push:
-    branches: [public-contained-six-gib-cap]
+    branches: [public-contained-memory-restart]
 permissions:
   contents: read
 concurrency:
