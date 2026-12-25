@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 bounded 768 response and context budget follow-up
+name: Public x64 Phi-4 official next-token completion semantics qualification
 on:
   push:
-    branches: [public-phi4-context-budget-v2-x64]
+    branches: [public-phi4-context-budget-v3-x64]
 permissions:
   contents: read
 concurrency:
