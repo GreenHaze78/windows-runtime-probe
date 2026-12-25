@@ -32,12 +32,16 @@ def job_dacl(h):
     raw=C.create_string_buffer(n.value);require(f(h,4,raw,len(raw),C.byref(n)),'read Job DACL')
     return dacl_view(raw)
 def query_named(name):
-    f=bind(K,'OpenJobObjectW',P,D,B,W);C.set_last_error(0);h=f(4,False,name)
+    f=bind(K,'OpenJobObjectW',P,D,B,W);C.set_last_error(0);h=f(0x20004,False,name)
     if not h:
         err=C.get_last_error()
         if err!=2:raise OSError(err,'read-only global Job open refused')
         return {'absent':True,'active':0,'kill_on_close':None}
     try:
+        sd=own_sd()
+        try:
+            if job_dacl(h)!=dacl_view(sd):raise RuntimeError('Recovery query owner DACL mismatch')
+        finally:bind(K,'LocalFree',P,P)(sd)
         q=bind(K,'QueryInformationJobObject',B,P,C.c_int,P,D,P)
         stats=ACCOUNT();require(q(h,1,C.byref(stats),C.sizeof(stats),None),'global Job accounting')
         ext=EXT();require(q(h,9,C.byref(ext),C.sizeof(ext),None),'global Job flags')
@@ -64,6 +68,12 @@ def main():
         try:
             job=OuterJob(name,C.byref(sa))
             if job_dacl(job.job)!=dacl_view(sd):raise RuntimeError('Protected Job DACL exact object-mask mismatch')
+            try:
+                duplicate=OuterJob(name,C.byref(sa))
+            except RuntimeError as e:
+                if 'already exists' not in str(e):raise
+            else:
+                duplicate.close();raise RuntimeError('Existing protected Job unexpectedly adopted')
         finally:bind(K,'LocalFree',P,P)(sd)
         env={k:os.environ[k] for k in ('SystemRoot','WINDIR','TEMP','TMP') if k in os.environ}
         try:
@@ -105,7 +115,7 @@ def main():
         result=subprocess.run([sys.executable,'-I','-B',str(Path(__file__).absolute()),'--recover-check',name],capture_output=True,text=True,timeout=15)
         if result.returncode or 'PUBLIC_RESTART_JOB ' not in result.stdout:raise RuntimeError('Independent new-process recovery witness failed: '+result.stderr[:3000])
         final=json.loads(result.stdout.split('PUBLIC_RESTART_JOB ',1)[1].splitlines()[0])
-        print('PUBLIC_GLOBAL_JOB_SUPERVISOR_CRASH '+json.dumps({'live_recovery_refused':True,'exact_descendant_witnesses':len(witnesses),'guardian_exit':9,'both_signaled':True,'fresh_recovery_process':final,'protected_job_dacl':True}),flush=True)
+        print('PUBLIC_GLOBAL_JOB_SUPERVISOR_CRASH '+json.dumps({'live_recovery_refused':True,'exact_descendant_witnesses':len(witnesses),'guardian_exit':9,'both_signaled':True,'fresh_recovery_process':final,'protected_job_dacl':True,'duplicate_job_refused':True,'read_control_query':True}),flush=True)
     finally:
         for h in witnesses:close(h)
         if g.poll() is None:g.kill();g.wait(timeout=10)
