@@ -1,0 +1,20 @@
+import ctypes as C, unittest, inspect
+import appcontainer_probe as p
+class ProbeTests(unittest.TestCase):
+    def test_x64_abi_sizes(self):
+        self.assertEqual(C.sizeof(p.SI),104)
+        self.assertEqual(C.sizeof(p.SIEX),112)
+        self.assertEqual(C.sizeof(p.PI),24)
+        self.assertEqual(C.sizeof(p.CAP),24)
+        self.assertEqual(C.sizeof(p.BASIC_LIMIT),64)
+        self.assertEqual(C.sizeof(p.EXT_LIMIT),144)
+        self.assertEqual(C.sizeof(p.ACCOUNTING),48)
+    def test_readonly_mapping_and_no_capability_source(self):
+        s=inspect.getsource(p.parent)
+        self.assertIn('CAP(sid,None,0,0)',s)
+        self.assertIn('current,C.byref(rh),4,True,0',s)
+        self.assertIn('0x2000|0x8',s)
+        self.assertIn("token_info(a,k,pi.process,sid)",s)
+        self.assertLess(s.index("AssignProcessToJobObject"),s.index("ResumeThread"))
+        self.assertIn('delete(profile)',s)
+if __name__=='__main__':unittest.main()

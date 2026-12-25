@@ -1,0 +1,21 @@
+name: Public native x64 AppContainer qualification
+on:
+  push:
+    branches: [public-appcontainer-qualification]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  public-container:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Qualify temporary no-capability process with synthetic mapping and denial witnesses
+        shell: pwsh
+        run: ./stage-appcontainer.ps1
