@@ -1,7 +1,7 @@
-name: Public held source and exact ACL restoration
+name: Public global named Job supervisor crash and fresh recovery
 on:
   push:
-    branches: [public-held-source-acl-atomicity]
+    branches: [public-named-job-supervisor-crash]
 permissions:
   contents: read
 concurrency:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify direct ACL scope under continuous source custody
+      - name: Verify kernel crash cleanup and independent named Job recovery
         shell: pwsh
         env:
           PROBE_ARCH: x64
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify direct ACL scope under continuous source custody
+      - name: Verify kernel crash cleanup and independent named Job recovery
         shell: pwsh
         env:
           PROBE_ARCH: arm64
