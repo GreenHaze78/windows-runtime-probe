@@ -1,7 +1,7 @@
-name: Public ARM64 exact six GiB process memory cap qualification
+name: Public ARM64 nested process tree, source custody and failure cleanup
 on:
   push:
-    branches: [public-arm64-contained-six-gib-cap]
+    branches: [public-outer-job-source-custody-arm64]
 permissions:
   contents: read
 concurrency:
