@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ProgressPreference = 'SilentlyContinue'
 $arch = $env:PROBE_ARCH
-if ($arch -ne 'x64') { throw 'This distinct buffer API qualification is x64 only' }
+if ($arch -ne 'arm64') { throw 'This distinct buffer API qualification is ARM64 only' }
 if ($arch -notin 'x64','arm64') { throw "Unknown architecture" }
 if (($env:RUNNER_ARCH -ne $arch.ToUpperInvariant()) -or ($env:RUNNER_OS -ne 'Windows')) { throw "Runner architecture mismatch" }
 $sys = Get-CimInstance Win32_OperatingSystem
@@ -147,9 +147,9 @@ try {
     }
     if ($plan.mode -ne 'licensed_redist_plan' -or $plan.version -ne '14.52.37025') {throw 'Exact qualified application-local redist required'}
     $vcPins=@{
-      'msvcp140.dll'='59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685'
-      'msvcp140_1.dll'='1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9'
-      'msvcp140_atomic_wait.dll'='8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd'
+      'msvcp140.dll'='a7e89c59986607f06e0e2089da757b928ab98374f6fa7e67126a1d54e0ed5d91'
+      'msvcp140_1.dll'='8a57e9e55018aa5252448409ea99ae04c6f3d52a4dae9afa36673a218b4a6976'
+      'msvcp140_atomic_wait.dll'='6b808d89a4a5db1e5ecfdb8300a659f96f14a51b1a897f5534378147f8dfa2e0'
     }
     if (@($plan.files).Count -ne $vcPins.Count) {throw 'Unexpected VC file count'}
     Write-Host "VC deployment plan: $($plan.mode); version=$($plan.version)" 
