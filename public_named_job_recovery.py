@@ -72,6 +72,10 @@ def main():
                 duplicate=OuterJob(name,C.byref(sa))
             except RuntimeError as e:
                 if 'already exists' not in str(e):raise
+            except OSError as e:
+                # Existing protected object denied CreateJobObjectW full-access
+                # request on both actual lanes (WinError 5). Preserve denial.
+                if e.errno!=5:raise
             else:
                 duplicate.close();raise RuntimeError('Existing protected Job unexpectedly adopted')
         finally:bind(K,'LocalFree',P,P)(sd)
