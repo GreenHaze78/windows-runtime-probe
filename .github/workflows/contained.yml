@@ -1,22 +1,36 @@
-name: Public ARM64 nested process tree, source custody and failure cleanup
+name: Public nine-image canonical Windows signature qualification
 on:
   push:
-    branches: [public-outer-job-source-custody-arm64]
+    branches: [public-nine-image-canonical-trust]
 permissions:
   contents: read
 concurrency:
   group: public-windows-runtime-qualification
   cancel-in-progress: false
 jobs:
-  contained:
+  trust-x64:
     if: github.event.repository.visibility == 'public'
-    runs-on: windows-11-arm
-    timeout-minutes: 45
+    runs-on: windows-2025
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Qualify actual contained public CPU inference
+      - name: Verify nine official images, no model download
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: ./stage-contained.ps1
+  trust-arm64:
+    needs: trust-x64
+    if: always() && github.event.repository.visibility == 'public'
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify nine official images, no model download
         shell: pwsh
         env:
           PROBE_ARCH: arm64
