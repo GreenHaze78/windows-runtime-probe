@@ -23,7 +23,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
-            'contained_probe.py'='23d6a97d1769db9529ab5f7ede61a1416509f440a99d76abb4f0ad7d9a17e501'
+            'contained_probe.py'='472f5e9f020a18b7af216dc3b5d493ad21a3e7631b5414521c2c374e5985b40a'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
             'stage-public-system.ps1'='ec52641487f662df0e8ef16ff0297249259aca46f272f8cc68eec1196d55c38a'
           }
@@ -47,7 +47,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
-            'contained_probe.py'='23d6a97d1769db9529ab5f7ede61a1416509f440a99d76abb4f0ad7d9a17e501'
+            'contained_probe.py'='472f5e9f020a18b7af216dc3b5d493ad21a3e7631b5414521c2c374e5985b40a'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
             'stage-public-system.ps1'='ec52641487f662df0e8ef16ff0297249259aca46f272f8cc68eec1196d55c38a'
           }

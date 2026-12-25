@@ -293,7 +293,7 @@ def child(entries,secret,ip,appdata,root,nonce):
     verify_runtime_receipt(k,root,receipt,False)
     if hashlib.sha256((Path(root)/'code'/'public_system_proof.py').read_bytes()).hexdigest()!=manifest_sha:raise RuntimeError('Held source hash differs')
     from public_system_proof import Verifier,qualify_loaded
-    import sqlite3,winreg,ssl,hashlib,socket
+    import sqlite3,winreg,ssl
     child_output('PUBLIC_CHILD_SOURCE_LOADED')
     if entries:raise RuntimeError('No model section expected')
     root=Path(root)
