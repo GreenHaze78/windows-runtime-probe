@@ -33,18 +33,25 @@ $vs=(& $vswhere -latest -products '*' -property installationPath|Select-Object -
 $vc=Get-ChildItem -LiteralPath (Join-Path $vs 'VC/Tools/MSVC') -Directory | Sort-Object {[version]$_.Name} -Descending | Select-Object -First 1
 $targetTools=Join-Path $vc.FullName "bin/Host$Arch/$Arch"
 foreach($n in 'link.exe','lib.exe','dumpbin.exe','cl.exe'){Verify-MS (Join-Path $targetTools $n)}
-# Existing native toolchain environment supplied from the locally installed
-# VS developer command script; no tool downloads or system installation.
-$dev=Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
-if(!(Test-Path -LiteralPath $dev -PathType Leaf)){throw 'Existing VS environment setup missing'}
-$lines=& $env:ComSpec /d /s /c "`"`"$dev`" -arch=$Arch -host_arch=$Arch >nul && set`""
-if($LASTEXITCODE -ne 0){throw 'Existing toolchain environment failed'}
-foreach($line in $lines){
- if($line -match '^([^=]+)=(.*)$' -and $Matches[1] -in 'PATH','LIB','LIBPATH','INCLUDE','WindowsSdkDir','WindowsSDKVersion','VCToolsInstallDir'){
-  [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')
- }
+# Explicit existing native linker and SDK paths. No shell quoting,
+# VS developer-script invocation, automatic tool selection or install.
+$sdkRoot=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10'
+$sdks=@(Get-ChildItem -LiteralPath (Join-Path $sdkRoot 'Lib') -Directory | Where-Object {$_.Name -match '^10\.0\.\d+\.\d+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName "um/$Arch/kernel32.lib")) -and (Test-Path -LiteralPath (Join-Path $_.FullName "ucrt/$Arch/ucrt.lib"))} | Sort-Object {[version]$_.Name} -Descending)
+if(!$sdks.Count){throw 'Exact existing Windows SDK native libraries absent'}
+$sdk=$sdks[0]
+$vcLib=Join-Path $vc.FullName "lib/$Arch"
+$um=Join-Path $sdk.FullName "um/$Arch";$ucrt=Join-Path $sdk.FullName "ucrt/$Arch"
+foreach($f in @((Join-Path $vcLib 'libcmt.lib'),(Join-Path $vcLib 'msvcrt.lib'),(Join-Path $um 'kernel32.lib'),(Join-Path $um 'advapi32.lib'),(Join-Path $ucrt 'ucrt.lib'))){
+ if(!(Test-Path -LiteralPath $f -PathType Leaf)){throw "Exact native SDK library missing: $f"}
+ Write-Host "PUBLIC_EXISTING_SDK_LIB $f $((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant())"
 }
-$env:PATH="$targetTools;"+$env:PATH
+$env:LIB="$vcLib;$um;$ucrt"
+$includeRoot=Join-Path $sdkRoot ("Include/"+$sdk.Name)
+$env:INCLUDE=(@((Join-Path $vc.FullName 'include'),(Join-Path $includeRoot 'ucrt'),(Join-Path $includeRoot 'um'),(Join-Path $includeRoot 'shared')) -join ';')
+$env:PATH="$targetTools;"+(Split-Path -Parent $rustc)+";"+$env:SystemRoot+"\System32"
+$targetEnv="CARGO_TARGET_"+$hostTriple.ToUpperInvariant().Replace('-','_')+"_LINKER"
+[Environment]::SetEnvironmentVariable($targetEnv,(Join-Path $targetTools 'link.exe'),'Process')
+Write-Host "PUBLIC_EXISTING_SDK_VERSION $($sdk.Name)"
 $env:RUSTC=$rustc;$env:RUSTUP_TOOLCHAIN=$toolchain;$env:PYO3_PYTHON=$Python
 $env:PYO3_BUILD_EXTENSION_MODULE='1';$env:PYO3_USE_RAW_DYLIB='1'
 $env:CARGO_NET_OFFLINE='true';$env:CARGO_INCREMENTAL='0'

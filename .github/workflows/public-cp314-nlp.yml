@@ -25,7 +25,7 @@ jobs:
           Set-StrictMode -Version Latest
           $expected = @{
             'Cargo.lock' = '1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'
-            'build-pydantic-core.ps1' = '18e62caa35ca7d491638be32c3d6dd0d3ada90eea50b6bcf75f5445f5320106a'
+            'build-pydantic-core.ps1' = 'bc57319f8a6d6e6165bf3033a1ac17b24a701bcac511ae463837f8eb30f427f2'
             'contained_probe.py' = '8aff9ccd8e42a4337f3d7dd898eb0f3744d5ce9999cf35e828c22a4838404716'
             'exact-public-source-plan.json' = '39bb96f311f0af6b6cd2e61f0037c7318d2f95f1890af4e7adc73fb58ddb128a'
             'exact-upstream-source-tree.json' = '9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc'
@@ -61,7 +61,7 @@ jobs:
           Set-StrictMode -Version Latest
           $expected = @{
             'Cargo.lock' = '1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'
-            'build-pydantic-core.ps1' = '18e62caa35ca7d491638be32c3d6dd0d3ada90eea50b6bcf75f5445f5320106a'
+            'build-pydantic-core.ps1' = 'bc57319f8a6d6e6165bf3033a1ac17b24a701bcac511ae463837f8eb30f427f2'
             'contained_probe.py' = '8aff9ccd8e42a4337f3d7dd898eb0f3744d5ce9999cf35e828c22a4838404716'
             'exact-public-source-plan.json' = '39bb96f311f0af6b6cd2e61f0037c7318d2f95f1890af4e7adc73fb58ddb128a'
             'exact-upstream-source-tree.json' = '9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc'
