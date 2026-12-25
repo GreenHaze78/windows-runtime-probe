@@ -103,8 +103,8 @@ try {
 
     Push-Location -LiteralPath $stage
     try {
-        & $exe -I -B (Join-Path $PSScriptRoot 'public_named_job_recovery.py') $stage
-        if($LASTEXITCODE -ne 0){throw 'Public named Job crash recovery failed'}
+        & $exe -I -B (Join-Path $PSScriptRoot 'public_storage_identity.py') $stage
+        if($LASTEXITCODE -ne 0){throw 'Public native CPython storage compatibility failed'}
     } finally { Pop-Location }
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
