@@ -1,6 +1,50 @@
 {
   "cargo_lock_git_blob": "885c0350027a9ccbfee4b9efce060ab774ecc284",
-  "cargo_lock_sha256": "1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444",
+  "cargo_lock_sha256": "4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e",
+  "changes": [
+    {
+      "name": "form_urlencoded",
+      "old_sha256": "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf",
+      "old_version": "1.2.2",
+      "sha256": "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e",
+      "version": "1.2.3"
+    },
+    {
+      "name": "serde",
+      "old_sha256": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
+      "old_version": "1.0.229",
+      "sha256": "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9",
+      "version": "1.0.230"
+    },
+    {
+      "name": "serde_core",
+      "old_sha256": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
+      "old_version": "1.0.229",
+      "sha256": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
+      "version": "1.0.230"
+    },
+    {
+      "name": "serde_derive",
+      "old_sha256": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348",
+      "old_version": "1.0.229",
+      "sha256": "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e",
+      "version": "1.0.230"
+    },
+    {
+      "name": "serde_json",
+      "old_sha256": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
+      "old_version": "1.0.151",
+      "sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "version": "1.0.157"
+    },
+    {
+      "name": "url",
+      "old_sha256": "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed",
+      "old_version": "2.5.8",
+      "sha256": "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a",
+      "version": "2.5.9"
+    }
+  ],
   "crates": [
     {
       "name": "ahash",
@@ -82,9 +126,9 @@
     },
     {
       "name": "form_urlencoded",
-      "sha256": "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf",
-      "url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.2.crate",
-      "version": "1.2.2"
+      "sha256": "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e",
+      "url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.3.crate",
+      "version": "1.2.3"
     },
     {
       "name": "funty",
@@ -370,27 +414,27 @@
     },
     {
       "name": "serde",
-      "sha256": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
-      "url": "https://static.crates.io/crates/serde/serde-1.0.229.crate",
-      "version": "1.0.229"
+      "sha256": "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9",
+      "url": "https://static.crates.io/crates/serde/serde-1.0.230.crate",
+      "version": "1.0.230"
     },
     {
       "name": "serde_core",
-      "sha256": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
-      "url": "https://static.crates.io/crates/serde_core/serde_core-1.0.229.crate",
-      "version": "1.0.229"
+      "sha256": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
+      "url": "https://static.crates.io/crates/serde_core/serde_core-1.0.230.crate",
+      "version": "1.0.230"
     },
     {
       "name": "serde_derive",
-      "sha256": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348",
-      "url": "https://static.crates.io/crates/serde_derive/serde_derive-1.0.229.crate",
-      "version": "1.0.229"
+      "sha256": "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e",
+      "url": "https://static.crates.io/crates/serde_derive/serde_derive-1.0.230.crate",
+      "version": "1.0.230"
     },
     {
       "name": "serde_json",
-      "sha256": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
-      "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.151.crate",
-      "version": "1.0.151"
+      "sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate",
+      "version": "1.0.157"
     },
     {
       "name": "smallvec",
@@ -466,9 +510,9 @@
     },
     {
       "name": "url",
-      "sha256": "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed",
-      "url": "https://static.crates.io/crates/url/url-2.5.8.crate",
-      "version": "2.5.8"
+      "sha256": "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a",
+      "url": "https://static.crates.io/crates/url/url-2.5.9.crate",
+      "version": "2.5.9"
     },
     {
       "name": "utf16_iter",
@@ -609,7 +653,8 @@
       "version": "1.0.6"
     }
   ],
-  "execution_authorized": false,
+  "exact_six_update_authorized": true,
+  "execution_authorized": true,
   "format": 1,
   "production_admitted": false,
   "source": {
@@ -622,5 +667,14 @@
     "trusted_publishing": true,
     "url": "https://pypi.org/packages/source/p/pydantic-core/pydantic_core-2.50.5.tar.gz"
   },
-  "total_crates": 101
+  "total_crates": 101,
+  "upstream_cargo_lock_sha256": "1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444",
+  "upstream_release_evidence": {
+    "rust_url_commit": "ad1c66cbff6e318393d872641e30589ff9687b9c",
+    "serde_commit": "0233d417233589e5429d6235cacdb93d738d543a",
+    "serde_json_commit": "fb0e0849a5f39efdf2847519d762fd130ec9f290",
+    "serde_json_tag": "5ee78d8a57bcdbcbce2520eaa9e50a3d2d8f2157",
+    "serde_tag": "1d11a68718ad931edddefcb2a6501d7a833083de",
+    "signed_release_verified": true
+  }
 }

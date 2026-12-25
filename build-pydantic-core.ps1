@@ -60,7 +60,7 @@ $env:CARGO_HOME=Join-Path $Root 'cargo-home';New-Item -ItemType Directory -Path 
 $vendorRoot=Join-Path $Root 'rust-source-stage';$archives=Join-Path $Root 'rust-source-archives'
 New-Item -ItemType Directory -Path $archives|Out-Null
 $planPath=Join-Path $PSScriptRoot 'exact-public-source-plan.json'
-if((Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne '39bb96f311f0af6b6cd2e61f0037c7318d2f95f1890af4e7adc73fb58ddb128a'){throw 'Exact source scope changed'}
+if((Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1'){throw 'Exact source scope changed'}
 $plan=Get-Content -LiteralPath $planPath -Raw|ConvertFrom-Json
 if(@($plan.crates).Count -ne 101){throw 'Exact crate scope differs'}
 function Fetch-Exact([string]$url,[string]$path,[string]$sha){
@@ -127,7 +127,7 @@ for($pass=1;$pass -le 2;$pass++){
  $outputs+=@{pass=$pass;sha256=$hash;bytes=(Get-Item -LiteralPath $saved).Length;path=$saved}
  Remove-Item -LiteralPath $env:CARGO_TARGET_DIR -Recurse -Force
  if(Test-Path -LiteralPath $env:CARGO_TARGET_DIR){throw 'Disposable build tree cleanup failed'}
- Write-Host "PUBLIC_REPRODUCIBLE_CORE_PASS $pass $hash $((Get-Item -LiteralPath $dll).Length)"
+ Write-Host "PUBLIC_REPRODUCIBLE_CORE_PASS $pass $hash $($outputs[-1].bytes)"
 }
 if($outputs[0].sha256 -ne $outputs[1].sha256 -or $outputs[0].bytes -ne $outputs[1].bytes){throw 'Two independent exact source builds were not byte-identical; refuse replacement'}
 $built=Join-Path $Root 'rebuilt-core.pyd'

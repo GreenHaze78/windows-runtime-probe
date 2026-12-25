@@ -24,10 +24,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $expected = @{
-            'Cargo.lock' = '1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'
-            'build-pydantic-core.ps1' = 'bc57319f8a6d6e6165bf3033a1ac17b24a701bcac511ae463837f8eb30f427f2'
+            'Cargo.lock' = '4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e'
+            'Cargo.lock.upstream' = '1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'
+            'build-pydantic-core.ps1' = '732c2116f3539260297f62477d03c443047a1af6da2c60be5fae2e17aefd138f'
             'contained_probe.py' = '8aff9ccd8e42a4337f3d7dd898eb0f3744d5ce9999cf35e828c22a4838404716'
-            'exact-public-source-plan.json' = '39bb96f311f0af6b6cd2e61f0037c7318d2f95f1890af4e7adc73fb58ddb128a'
+            'exact-public-source-plan.json' = 'ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1'
             'exact-upstream-source-tree.json' = '9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc'
             'inspect_pe.py' = '741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
             'outer_job.py' = 'c7e6071ad2875112c376d996e1e4a95fc58604ce7121916dbadb3c982bc0afb8'
@@ -36,7 +37,7 @@ jobs:
             'public_nlp_demo.py' = 'e09075ef21e527f2a18d6aee506bc2d5d48d9071f634071d9be6cdc34f82e5e2'
             'sealed_tree.py' = 'dccb1c61d7311755e3583f70f02623caa594f13993ccb6cf13ec539ddbf99fcb'
             'stage-public-nlp.ps1' = 'd05c5380b7bfa4f899a92816d6949ea5174fe89ac1aa55b600c45ecd719aead6'
-            'stage_crates.py' = 'acf5caf1ef1fa01f8eaa3b64e11c3de0da76c1f9b44b9a011547b805c1eae171'
+            'stage_crates.py' = 'e735fbf82bc7871c623711a7ad656635ade65a0a5e7313d3fcaadbb589f2bafd'
             'stage_public_nlp.py' = '1ed400981c3f8e5e14a5fafed58e919ae5f32444c8b57ed13f1b0f371f87c30b'
           }
           foreach($name in $expected.Keys) {
@@ -60,10 +61,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $expected = @{
-            'Cargo.lock' = '1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'
-            'build-pydantic-core.ps1' = 'bc57319f8a6d6e6165bf3033a1ac17b24a701bcac511ae463837f8eb30f427f2'
+            'Cargo.lock' = '4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e'
+            'Cargo.lock.upstream' = '1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'
+            'build-pydantic-core.ps1' = '732c2116f3539260297f62477d03c443047a1af6da2c60be5fae2e17aefd138f'
             'contained_probe.py' = '8aff9ccd8e42a4337f3d7dd898eb0f3744d5ce9999cf35e828c22a4838404716'
-            'exact-public-source-plan.json' = '39bb96f311f0af6b6cd2e61f0037c7318d2f95f1890af4e7adc73fb58ddb128a'
+            'exact-public-source-plan.json' = 'ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1'
             'exact-upstream-source-tree.json' = '9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc'
             'inspect_pe.py' = '741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
             'outer_job.py' = 'c7e6071ad2875112c376d996e1e4a95fc58604ce7121916dbadb3c982bc0afb8'
@@ -72,7 +74,7 @@ jobs:
             'public_nlp_demo.py' = 'e09075ef21e527f2a18d6aee506bc2d5d48d9071f634071d9be6cdc34f82e5e2'
             'sealed_tree.py' = 'dccb1c61d7311755e3583f70f02623caa594f13993ccb6cf13ec539ddbf99fcb'
             'stage-public-nlp.ps1' = 'd05c5380b7bfa4f899a92816d6949ea5174fe89ac1aa55b600c45ecd719aead6'
-            'stage_crates.py' = 'acf5caf1ef1fa01f8eaa3b64e11c3de0da76c1f9b44b9a011547b805c1eae171'
+            'stage_crates.py' = 'e735fbf82bc7871c623711a7ad656635ade65a0a5e7313d3fcaadbb589f2bafd'
             'stage_public_nlp.py' = '1ed400981c3f8e5e14a5fafed58e919ae5f32444c8b57ed13f1b0f371f87c30b'
           }
           foreach($name in $expected.Keys) {

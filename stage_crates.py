@@ -6,7 +6,7 @@ Stages Cargo's standard directory-source checksum format, not a package install.
 import hashlib,json,io,tarfile,tomllib,re,stat,sys
 from pathlib import Path,PurePosixPath
 HERE=Path(__file__).resolve().parent
-PLAN_SHA='39bb96f311f0af6b6cd2e61f0037c7318d2f95f1890af4e7adc73fb58ddb128a'
+PLAN_SHA='ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1'
 MAX_ARCHIVE=128*1024**2
 MAX_MEMBER=64*1024**2
 MAX_TOTAL=1024**3
@@ -56,21 +56,34 @@ def write_source(dest,files):
         assert sha(p.read_bytes())==sha(b)
 def load_plan():
     raw=read_exact(HERE/'exact-public-source-plan.json',PLAN_SHA)
-    plan=json.loads(raw);lock=read_exact(HERE/'Cargo.lock',plan['cargo_lock_sha256'])
-    if len(plan['crates'])!=101 or plan['production_admitted'] is not False or plan['total_crates']!=101:
+    plan=json.loads(raw);lock=read_exact(HERE/'Cargo.lock',plan['cargo_lock_sha256']);upstream=read_exact(HERE/'Cargo.lock.upstream',plan['upstream_cargo_lock_sha256'])
+    if len(plan['crates'])!=101 or plan['production_admitted'] is not False or plan['execution_authorized'] is not True or plan.get('exact_six_update_authorized') is not True or plan['total_crates']!=101:
         raise ValueError('Exact 101 public crate scope required')
     source=tomllib.loads(lock.decode())['package']
     actual={(x['name'],x['version']):x['checksum'] for x in source if x.get('source')=='registry+https://github.com/rust-lang/crates.io-index'}
     expected={(x['name'],x['version']):x['sha256'] for x in plan['crates']}
     if actual!=expected or len(expected)!=101:raise ValueError('Exact locked sources differ')
-    return plan,lock
+    old=tomllib.loads(upstream.decode())['package']
+    oldmap={(x['name'],x['version']):x for x in old}
+    newmap={(x['name'],x['version']):x for x in source}
+    changes={x['name']:x for x in plan['changes']}
+    names={'serde','serde_core','serde_derive','serde_json','url','form_urlencoded'}
+    if set(changes)!=names or len(oldmap)!=len(newmap):raise ValueError('Unexpected exact security pin scope')
+    for key,row in oldmap.items():
+        if key[0] not in names:
+            if newmap.get(key)!=row:raise ValueError('Unapproved unchanged lock record differs')
+        else:
+            q=changes[key[0]]
+            if key[1]!=q['old_version'] or row['checksum']!=q['old_sha256'] or newmap.get((key[0],q['version']))!={**row,'version':q['version'],'checksum':q['sha256']}:
+                raise ValueError('Unapproved replacement lock change')
+    return plan,lock,upstream
 def stage(archives,destination):
-    plan,lock=load_plan()
+    plan,lock,upstream=load_plan()
     if destination.exists() or destination.is_symlink():raise ValueError('Choose fresh vendor stage')
     expected={plan['source']['name']}|{f"{x['name']}-{x['version']}.crate" for x in plan['crates']}
     if {p.name for p in archives.iterdir()}!=expected:raise ValueError('Archive inventory differs from exact authorization')
     source=project(read_exact(archives/plan['source']['name'],plan['source']['sha256']),'pydantic_core-2.50.5')
-    if source.get('Cargo.lock')!=lock:raise ValueError('Authenticated PyPI source lock differs from identified upstream release')
+    if source.get('Cargo.lock')!=upstream:raise ValueError('Authenticated PyPI source lock differs from identified upstream release')
     tree=json.loads(read_exact(HERE/'exact-upstream-source-tree.json','9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc'))
     significant={n for n in tree if n in ('Cargo.toml','Cargo.lock','build.rs','pyproject.toml','LICENSE') or n.startswith(('src/','python/pydantic_core/','.cargo/'))}
     if not significant<=set(source):raise ValueError('Source archive omitted exact upstream build files')
@@ -80,6 +93,9 @@ def stage(archives,destination):
             raise ValueError('Exact upstream source blob differs from published sdist: '+n)
     meta=tomllib.loads(source['Cargo.toml'].decode())
     if meta['package']['name']!='pydantic-core' or meta['package']['version']!='2.50.5':raise ValueError('Wrong source package')
+    # Authenticate all original source blobs before applying the six exact
+    # owner-approved package-lock substitutions; no source is rewritten.
+    source['Cargo.lock']=lock
     write_source(destination/'source',source)
     vendor=destination/'vendor';vendor.mkdir()
     total=sum(len(b) for b in source.values());manifest=[]
@@ -89,13 +105,23 @@ def stage(archives,destination):
         meta=tomllib.loads(files['Cargo.toml'].decode())
         if meta['package']['name']!=x['name'] or meta['package']['version']!=x['version']:
             raise ValueError('Unexpected exact crate identity')
+        if x['name'] in {'serde','serde_core','serde_derive','serde_json','url','form_urlencoded'}:
+            # Match actual published archive metadata to independently signed
+            # upstream release commit (not merely the source index checksum).
+            if '.cargo_vcs_info.json' not in files:raise ValueError('Replacement crate missing source revision')
+            vcs=json.loads(files['.cargo_vcs_info.json'])
+            key='serde_commit' if x['name'] in {'serde','serde_core','serde_derive'} else 'serde_json_commit' if x['name']=='serde_json' else 'rust_url_commit'
+            actual=vcs.get('git',{}).get('sha1')
+            if vcs.get('git',{}).get('dirty') or actual!=plan['upstream_release_evidence'][key]:
+                raise ValueError('Replacement crate source revision differs: '+x['name']+' '+str(actual))
+            if not meta['package'].get('license'):raise ValueError('Replacement crate license missing')
         total+=sum(map(len,files.values()))
         if total>MAX_TOTAL:raise ValueError('Total vendor source expansion exceeds bound')
         all_hashes={n:sha(b) for n,b in files.items()}
         files['.cargo-checksum.json']=json.dumps({'files':all_hashes,'package':x['sha256']},sort_keys=True,separators=(',',':')).encode()
         write_source(vendor/stem,files)
         manifest.append({'crate':stem,'archive_sha256':x['sha256'],'files':len(all_hashes),'license':meta['package'].get('license'),'license_file':meta['package'].get('license-file')})
-    (destination/'source-vendor-evidence.json').write_text(json.dumps({'source_sha256':plan['source']['sha256'],'cargo_lock_sha256':plan['cargo_lock_sha256'],'vendor_crates':manifest,'total_source_bytes':total},sort_keys=True,indent=2))
+    (destination/'source-vendor-evidence.json').write_text(json.dumps({'source_sha256':plan['source']['sha256'],'cargo_lock_sha256':plan['cargo_lock_sha256'],'upstream_cargo_lock_sha256':plan['upstream_cargo_lock_sha256'],'vendor_crates':manifest,'total_source_bytes':total},sort_keys=True,indent=2))
     # Directory-source substitution is explicit, only the exact locked source
     # directories staged above. Cargo invocation must use --offline --locked.
     # Build scripts are not run by this parser.
