@@ -1,22 +1,22 @@
-name: Public x64 Phi-4 official next-token completion semantics qualification
+name: Public stock TTS CPU runtime qualification (x64)
 on:
   push:
-    branches: [public-phi4-context-budget-v3-x64]
+    branches: [public-kokoro-stock-x64]
 permissions:
   contents: read
 concurrency:
   group: public-windows-runtime-qualification
   cancel-in-progress: false
 jobs:
-  contained:
+  voice:
     if: github.event.repository.visibility == 'public'
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compare same public prompts at 48 and 128 tokens under fixed 6 GiB containment
+      - name: Qualify public stock model under the existing runtime confinement
         shell: pwsh
         env:
           PROBE_ARCH: x64
