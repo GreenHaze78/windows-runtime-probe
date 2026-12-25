@@ -101,8 +101,8 @@ try {
     Verify-Publisher $exe 'Python Software Foundation'
     Verify-Publisher (Join-Path $py 'python314.dll') 'Python Software Foundation'
 
-    & $exe -I -B (Join-Path $PSScriptRoot 'test_native_tree.py') $stage $arch
-    if($LASTEXITCODE -ne 0){throw 'Native source-custody qualification failed'}
+    & $exe -I -B (Join-Path $PSScriptRoot 'test_acl_restore.py') $stage $arch
+    if($LASTEXITCODE -ne 0){throw 'Scoped DACL qualification failed'}
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
