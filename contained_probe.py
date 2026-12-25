@@ -218,6 +218,38 @@ def verify_runtime_receipt(k,root,receipt,loaded):
                 elif name in {'python314.dll','vcruntime140.dll','msvcp140.dll'}:raise RuntimeError('Required public runtime DLL not loaded: '+name)
         finally:require(close(h),'close direct file handle')
     child_output('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES '+json.dumps({'exact_files':len(receipt),'held_handle_hashes':True,'loaded':loaded}))
+def exact_loaded_module(k,root,relative,receipt,module):
+    if relative not in receipt or not module:raise RuntimeError('Missing exact local module: '+relative)
+    expected,digest=receipt[relative]
+    buf=C.create_unicode_buffer(1024)
+    n=bind(k,'GetModuleFileNameW',D,P,W,D)(module,buf,len(buf))
+    if not 0<n<len(buf):raise RuntimeError('Exact local module path unavailable')
+    h=direct_file(k,buf.value);close=bind(k,'CloseHandle',B,P)
+    try:
+        if file_id(k,h)!=expected or handle_hash(k,h,byte_count(expected))!=digest:
+            raise RuntimeError('Preexisting or loaded local CRT differs: '+relative)
+    finally:require(close(h),'close verified local module')
+def load_exact_crt(k,root,receipt,lane):
+    # MSVCP's transitive vcruntime140_1 dependency would otherwise be found
+    # in System32 because the explicitly loaded MSVCP lives in runtime/,
+    # while the exact authenticated CPython CRT lives in python/. Preload
+    # only the already verified same-lane binaries in dependency order.
+    order=['python/vcruntime140.dll']
+    if lane=='x64':order+=['python/vcruntime140_1.dll']
+    order+=['runtime/msvcp140.dll','runtime/msvcp140_1.dll','runtime/msvcp140_atomic_wait.dll']
+    get=bind(k,'GetModuleHandleW',P,W)
+    keep=[]
+    for relative in order:
+        path=root/relative
+        if relative not in receipt:raise RuntimeError('Missing approved CRT: '+relative)
+        existing=get(path.name)
+        if existing:exact_loaded_module(k,root,relative,receipt,existing)
+        lib=C.WinDLL(str(path),winmode=0x100|0x800)
+        exact_loaded_module(k,root,relative,receipt,lib._handle)
+        if get(path.name)!=lib._handle:raise RuntimeError('Ambiguous exact CRT module: '+relative)
+        keep.append(lib)
+        child_output('PUBLIC_EXACT_CRT_PRELOAD '+relative)
+    return keep
 def child(entries,secret,ip,appdata,root,nonce):
     k,a,_=api();current=bind(k,'GetCurrentProcess',P)()
     global _out
@@ -266,7 +298,7 @@ def child(entries,secret,ip,appdata,root,nonce):
     # Scope only public staged runtime DLLs, no inherited PATH grants.
     cookie=os.add_dll_directory(str(root/'runtime'))
     try:
-        crt=C.WinDLL(str(root/'runtime'/'msvcp140.dll'),winmode=0x100|0x800)
+        crt=load_exact_crt(k,root,receipt,lane)
         child_output('PUBLIC_CHILD_EXPLICIT_CRT_OPEN')
         manifest=(root/'code'/'nlp-manifest.json').read_bytes()
         result=main(root/'nlp',manifest,manifest_sha,lane,lambda:verify_runtime_receipt(k,root,receipt,True),child_output)
