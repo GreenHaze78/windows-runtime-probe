@@ -95,8 +95,10 @@ def exercise_delete_denial(root):
     handles=[]
     def pin(path,directory):
         attrs=0x00200000|(0x02000000 if directory else 0)
-        # FILE_READ_ATTRIBUTES; SHARE_READ | SHARE_WRITE, no SHARE_DELETE.
-        h=create(str(path),0x80,3,None,3,attrs,None)
+        # Actual runners allowed rename with metadata-only FILE_READ_ATTRIBUTES.
+        # GENERIC_READ includes data/list access and participates in sharing;
+        # retain SHARE_READ | SHARE_WRITE, no SHARE_DELETE.
+        h=create(str(path),0x80000000,3,None,3,attrs,None)
         if h in (None,invalid):raise C.WinError(C.get_last_error())
         handles.append(h)
     def denied(action,label):
