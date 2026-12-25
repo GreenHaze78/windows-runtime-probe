@@ -40,8 +40,8 @@ jobs:
           $group = 'PublicSpeechBuild-'+[guid]::NewGuid().ToString('N')
           $commit = '4870adfa25b1a32b4361592f1be8a40337c58d6c'
           $tree = '45e4d63726666fbde7616168e8872762470c46d1'
-          $git = (Get-Command git.exe -CommandType Application).Source
-          $cmake = (Get-Command cmake.exe -CommandType Application).Source
+          $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+          $cmake = (Get-Command cmake.exe -CommandType Application | Select-Object -First 1).Source
           function Assert-Hash([string]$File,[string]$Hash) {
             if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Hash) { throw "Hash mismatch: $File" }
           }
@@ -120,7 +120,7 @@ jobs:
             $msbuild=Get-ChildItem -LiteralPath (Join-Path $vs 'MSBuild/Current/Bin') -Filter MSBuild.exe -Recurse -File
             if(-not $msbuild){throw 'No preinstalled MSBuild'}
             if(@(Get-NetFirewallProfile | Where-Object {$_.Enabled -ne $true}).Count -ne 0){throw 'Firewall not enabled'}
-            $programs=@($git,$cmake,(Get-Command curl.exe).Source,(Get-Command cmd.exe).Source,(Get-Process -Id $PID).Path)+@($msbuild.FullName)+@(Get-ChildItem $tools -Recurse -File -Include cl.exe,link.exe,lib.exe,mspdbsrv.exe,dumpbin.exe | Select-Object -ExpandProperty FullName)
+            $programs=@($git,$cmake,(Get-Command curl.exe -CommandType Application | Select-Object -First 1).Source,(Get-Command cmd.exe -CommandType Application | Select-Object -First 1).Source,(Get-Process -Id $PID).Path)+@($msbuild.FullName)+@(Get-ChildItem $tools -Recurse -File -Include cl.exe,link.exe,lib.exe,mspdbsrv.exe,dumpbin.exe | Select-Object -ExpandProperty FullName)
             foreach($f in ($programs | Sort-Object -Unique)){Block-Program $f}
             # Fence compiled CLI paths before any public phoneme exercise or dictionary generation.
             # The file is produced by the already restricted compiler; create the rule once it exists.
@@ -187,8 +187,8 @@ jobs:
           $group = 'PublicSpeechBuild-'+[guid]::NewGuid().ToString('N')
           $commit = '4870adfa25b1a32b4361592f1be8a40337c58d6c'
           $tree = '45e4d63726666fbde7616168e8872762470c46d1'
-          $git = (Get-Command git.exe -CommandType Application).Source
-          $cmake = (Get-Command cmake.exe -CommandType Application).Source
+          $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+          $cmake = (Get-Command cmake.exe -CommandType Application | Select-Object -First 1).Source
           function Assert-Hash([string]$File,[string]$Hash) {
             if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Hash) { throw "Hash mismatch: $File" }
           }
@@ -267,7 +267,7 @@ jobs:
             $msbuild=Get-ChildItem -LiteralPath (Join-Path $vs 'MSBuild/Current/Bin') -Filter MSBuild.exe -Recurse -File
             if(-not $msbuild){throw 'No preinstalled MSBuild'}
             if(@(Get-NetFirewallProfile | Where-Object {$_.Enabled -ne $true}).Count -ne 0){throw 'Firewall not enabled'}
-            $programs=@($git,$cmake,(Get-Command curl.exe).Source,(Get-Command cmd.exe).Source,(Get-Process -Id $PID).Path)+@($msbuild.FullName)+@(Get-ChildItem $tools -Recurse -File -Include cl.exe,link.exe,lib.exe,mspdbsrv.exe,dumpbin.exe | Select-Object -ExpandProperty FullName)
+            $programs=@($git,$cmake,(Get-Command curl.exe -CommandType Application | Select-Object -First 1).Source,(Get-Command cmd.exe -CommandType Application | Select-Object -First 1).Source,(Get-Process -Id $PID).Path)+@($msbuild.FullName)+@(Get-ChildItem $tools -Recurse -File -Include cl.exe,link.exe,lib.exe,mspdbsrv.exe,dumpbin.exe | Select-Object -ExpandProperty FullName)
             foreach($f in ($programs | Sort-Object -Unique)){Block-Program $f}
             # Fence compiled CLI paths before any public phoneme exercise or dictionary generation.
             # The file is produced by the already restricted compiler; create the rule once it exists.
