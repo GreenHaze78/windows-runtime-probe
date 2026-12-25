@@ -217,6 +217,53 @@ def exercise_full_canonical_ancestry(root):
             'drive_mapping_reconfirmed':True,'database_rename_denied_then_allowed':True,
             'all_handles_released':True,'physical_usb_verified':False,'acl_changes':False}
 
+def exercise_exclusive_creation(root):
+    # Qualify creating a new SQLite database atomically while retaining the
+    # same live no-delete-share handle. Ordinary fixture files only.
+    k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+    D=C.c_uint32;H=C.c_void_p
+    create=k.CreateFileW;create.argtypes=[C.c_wchar_p,D,D,H,D,D,H];create.restype=H
+    close=k.CloseHandle;close.argtypes=[H];close.restype=C.c_int
+    invalid=C.c_void_p(-1).value
+    parent=root/'new-state-parent';parent.mkdir()
+    database=parent/'new.sqlite'
+    handles=[]
+    try:
+        root_handle=create(str(parent),0x80000000,3,None,3,0x02200000,None)
+        if root_handle in (None,0,invalid):raise C.WinError(C.get_last_error())
+        handles.append(root_handle)
+        h=create(str(database),0xc0000000,3,None,1,0x00200000,None)
+        if h in (None,0,invalid):raise C.WinError(C.get_last_error())
+        handles.append(h)
+        identity=ident(database.lstat(),'file')
+        uri=database.as_uri()+'?mode=rw'
+        with closing(sqlite3.connect(uri,uri=True)) as db,db:
+            db.execute('CREATE TABLE fixture(value TEXT)')
+            db.execute('INSERT INTO fixture VALUES (?)',('public synthetic created while held',))
+        with closing(sqlite3.connect(uri,uri=True)) as db:
+            assert db.execute('SELECT value FROM fixture').fetchone()==('public synthetic created while held',)
+        assert ident(database.lstat(),'file')==identity
+        collision=create(str(database),0xc0000000,3,None,1,0x00200000,None)
+        if collision not in (None,0,invalid):
+            handles.append(collision);raise RuntimeError('Exclusive new file collision admitted')
+        collision_error=C.get_last_error()
+        assert collision_error in (80,183)
+        try:database.rename(parent/'other.sqlite')
+        except OSError as error:
+            if error.winerror not in (5,32):raise
+            rename_error=error.winerror
+        else:raise RuntimeError('New database rename unexpectedly allowed while held')
+    finally:
+        errors=[]
+        for h in reversed(handles):
+            if not close(h):errors.append(C.get_last_error())
+        if errors:raise RuntimeError('Handle close failed')
+    moved=parent/'released.sqlite';database.rename(moved)
+    assert ident(moved.lstat(),'file')==identity
+    return {'create_new_kept_open':True,'sqlite_initialized_and_reopened':True,
+            'existing_collision_refused':collision_error,'rename_denied':rename_error,
+            'renamed_after_release':True,'all_handles_released':True,'acl_changes':False}
+
 if __name__=='__main__':
     lane=native_architecture()
     if lane!=os.environ.get('PROBE_ARCH'):raise RuntimeError('Actual native architecture mismatch')
@@ -224,5 +271,6 @@ if __name__=='__main__':
         result=exercise(temp)
         result['live_storage_custody']=exercise_delete_denial(Path(temp))
         result['full_canonical_ancestry']=exercise_full_canonical_ancestry(Path(temp))
+        result['exclusive_native_creation']=exercise_exclusive_creation(Path(temp))
         print('PUBLIC_STORAGE_PRE_CLEANUP '+json.dumps(result),flush=True)
     print('PUBLIC_STORAGE_COMPATIBILITY '+json.dumps(result|{'native_lane':lane,'cleanup':not Path(temp).exists(),'python':sys.version.split()[0],'sqlite':sqlite3.sqlite_version}),flush=True)
