@@ -10,9 +10,21 @@ def main():
     stage=Path(sys.argv[1]).absolute();exe=stage/'python/python.exe'
     source=Path(__file__).absolute().parent
     with tempfile.TemporaryDirectory(prefix='failure-',dir=stage) as temp:
-        base=Path(temp);tree=base/'source';tree.mkdir();data=b'public synthetic source';(tree/'file.txt').write_bytes(data)
+        base=Path(temp);tree=base/'source';tree.mkdir();state=base/'state';state.mkdir();data=b'public synthetic source';(tree/'file.txt').write_bytes(data)
         pins={'file.txt':[len(data),hashlib.sha256(data).hexdigest()]}
         lease=TreeLease(WindowsAPI(),str(tree),pins)
+        import sqlite3
+        db=state/'state.sqlite3'
+        conn=sqlite3.connect(db)
+        try:
+            conn.execute('CREATE TABLE witness (value TEXT)')
+            conn.execute('INSERT INTO witness VALUES (?)',('public synthetic',))
+            conn.commit()
+        finally:conn.close()
+        (state/'atomic.tmp').write_bytes(b'public')
+        (state/'atomic.tmp').rename(state/'atomic.done')
+        lease.confirm()
+        print('PUBLIC_MUTABLE_SIBLING_UNDER_SOURCE_CUSTODY_OK',flush=True)
         child=None;observed={}
         env={n:os.environ[n] for n in ('SystemRoot','SystemDrive','USERPROFILE','LOCALAPPDATA','APPDATA','TEMP','TMP') if n in os.environ}
         env['PATH']=str(Path(env['SystemRoot'])/'System32')
@@ -30,8 +42,8 @@ with (root/'parent.log').open('w',encoding='utf-8') as log:
         child=subprocess.Popen([sys.argv[2],'-I','-B','-c','import time;time.sleep(120)'],
               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
               shell=False,close_fds=True,creationflags=subprocess.CREATE_NO_WINDOW)
-        (root/'pid.tmp').write_text(str(child.pid),encoding='ascii')
-        (root/'pid.tmp').rename(root/'pid')
+        with (root/'pid').open('x',encoding='ascii') as marker:
+            marker.write(str(child.pid)+'\n');marker.flush();os.fsync(marker.fileno())
         end=time.monotonic()+20
         while not (root/'exit-now').exists():
             if time.monotonic()>end:raise TimeoutError('handshake')
@@ -40,21 +52,23 @@ with (root/'parent.log').open('w',encoding='utf-8') as log:
         traceback.print_exc(file=log);log.flush();os._exit(24)
 os._exit(23)
 '''
-            job.start(exe,['-I','-B','-c',program,base,exe],stage,env)
+            job.start(exe,['-I','-B','-c',program,state,exe],stage,env)
             end=time.monotonic()+20
-            while not (base/'pid').exists():
-                if (base/'failure').is_file():raise RuntimeError('Explicit descendant fixture failed '+(base/'failure').read_text(encoding='ascii'))
+            while True:
+                if (state/'pid').is_file():
+                    marker=(state/'pid').read_text(encoding='ascii')
+                    if marker.endswith('\n') and marker.strip().isdigit():break
                 if job.wait(job.pi.process,0)==0:
                     code=D();require(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(job.pi.process,C.byref(code)),'parent early exit')
-                    diagnostic=(base/'parent.log').read_text(encoding='utf-8') if (base/'parent.log').exists() else 'parent log absent'
+                    diagnostic=(state/'parent.log').read_text(encoding='utf-8') if (state/'parent.log').exists() else 'parent log absent'
                     raise RuntimeError(f'Fixture parent early exit 0x{code.value:08x}: '+diagnostic)
                 if time.monotonic()>end:raise TimeoutError('Descendant did not start')
                 time.sleep(.05)
-            pid=int((base/'pid').read_text(encoding='ascii'))
+            pid=int((state/'pid').read_text(encoding='ascii'))
             child=require(bind(k,'OpenProcess',P,D,B,D)(0x100000,False,pid),'observe descendant')
             if bind(k,'WaitForSingleObject',D,P,D)(child,0)!=258 or job.stats().active!=2:raise RuntimeError('Expected active descendant')
             observed['prior_active']=int(job.stats().active)
-            (base/'exit-now').write_bytes(b'x')
+            (state/'exit-now').write_bytes(b'x')
         owner=CustodiedJob([lease],OuterJob)
         try:
             try:owner.run(start,20)

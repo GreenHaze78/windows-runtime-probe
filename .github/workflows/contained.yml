@@ -1,7 +1,7 @@
-name: Public native minimal failed-parent recovery with explicit diagnostics
+name: Public native sibling-state custody and failed-parent recovery
 on:
   push:
-    branches: [public-failed-parent-recovery-v2]
+    branches: [public-failed-parent-recovery-v3]
 permissions:
   contents: read
 concurrency:
