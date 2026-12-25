@@ -507,7 +507,8 @@ def parent(root):
           raise RuntimeError('Bounded independent response suite incomplete')
       for i,r in enumerate(responses):
           print('PUBLIC_CASE_RESULT '+json.dumps({'case':PUBLIC_CASES[i],**r}),flush=True)
-      print('PUBLIC_EXPRESSION_PROBE '+json.dumps({'completed_cases':len(responses),'token_caps_reached':sum(r['token_cap_reached'] for r in responses),'mode_order':'paired-budget-long-context-last-with-bounded-config'}),flush=True)
+      print('PUBLIC_EXPRESSION_PROBE '+json.dumps({'completed_cases':len(responses),'token_caps_reached':sum(r['token_cap_reached'] for r in responses),'unexpected_finish':sum(r['unexpected_finish'] for r in responses),'mode_order':'official-next-token-paired-budget'}),flush=True)
+      if any(r['unexpected_finish'] or r['session_terminated'] or not (r['eos_step_observed'] or r['token_cap_reached']) for r in responses):raise RuntimeError('Unexpected actual model completion witness')
       result=json.loads(lines[-1])
       for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer','profile_environment_matches'):
           if result.get(field) is not True:raise RuntimeError('Missing witness: '+field)
