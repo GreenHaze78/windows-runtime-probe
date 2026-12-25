@@ -1,0 +1,21 @@
+name: Public installed runtime source metadata audit
+on:
+  push:
+    branches: [public-redist-source-audit]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  public-runtime-source:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Read public runtime package metadata from installed catalog
+        shell: pwsh
+        run: ./audit-redist-source.ps1
