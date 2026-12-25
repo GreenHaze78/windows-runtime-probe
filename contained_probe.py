@@ -255,14 +255,14 @@ def child(entries,secret,ip,appdata,root,nonce):
     global _out
     inp,_out=child_pipes(k)
     with inp:
-        line=inp.readline(16385)
-        if not line.endswith(b'\n') or len(line)>16384:raise RuntimeError('Invalid custody frame extent')
+        line=inp.readline(65537)
+        if not line.endswith(b'\n') or len(line)>65536:raise RuntimeError('Invalid custody frame extent')
         def unique(pairs):
             values=dict(pairs)
             if len(values)!=len(pairs):raise RuntimeError('Duplicate custody key')
             return values
         frame=json.loads(line,object_pairs_hook=unique)
-        if set(frame)!={'op','nonce','receipt','nlp_manifest','lane'} or frame['op']!='custody' or frame['nonce']!=nonce or len(nonce)!=32:raise RuntimeError('Invalid inherited readiness challenge')
+        if set(frame)!={'op','nonce','receipt','nlp_manifest','lane','system'} or frame['op']!='custody' or frame['nonce']!=nonce or len(nonce)!=32:raise RuntimeError('Invalid inherited readiness challenge')
         receipt=frame['receipt'];manifest_sha=frame['nlp_manifest'];lane=frame['lane']
     child_output('PUBLIC_DISTINCT_PIPE_HANDSHAKE')
     process_machine=C.c_uint16();native_machine=C.c_uint16()
@@ -292,14 +292,12 @@ def child(entries,secret,ip,appdata,root,nonce):
     child_output('PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC '+json.dumps(path_witness(k,root)))
     verify_runtime_receipt(k,root,receipt,False)
     if hashlib.sha256((Path(root)/'code'/'public_system_proof.py').read_bytes()).hexdigest()!=manifest_sha:raise RuntimeError('Held source hash differs')
-    from public_system_proof import Verifier,qualify_loaded
-    import sqlite3,winreg,ssl
+    from public_system_receipt import check_child
     child_output('PUBLIC_CHILD_SOURCE_LOADED')
     if entries:raise RuntimeError('No model section expected')
     root=Path(root)
-    v=Verifier()
-    if v.architecture()!=hex(expected):raise PermissionError('Native architecture changed')
-    result=qualify_loaded(v,root/'python',child_output)
+    seen=check_child(root/'python',frame['system'])
+    result={'system_images':len(seen),'all_system_images_approved':True,'images':seen,'parent_bound_direct_handle_proof':True}
     verify_runtime_receipt(k,root,receipt,True)
     child_output('PUBLIC_SYSTEM_CLOSURE_RESULT '+json.dumps(result))
     child_output('PUBLIC_SYSTEM_SESSION_CLEAN_SHUTDOWN')
@@ -347,7 +345,7 @@ def parent(root):
         current=bind(k,'GetCurrentProcess',P)()
         entries=[];file_custody=[]
         for path in sorted(code.iterdir()):
-            if path.name not in {'contained_probe.py','public_system_proof.py'}:raise RuntimeError('unexpected public code file')
+            if path.name not in {'contained_probe.py','public_system_proof.py','public_system_receipt.py'}:raise RuntimeError('unexpected public code file')
             h=direct_file(k,path);stack.callback(close,h);row=file_id(k,h)
             if canonical(k,h)!=canonical_file(path):raise RuntimeError('Unexpected source file path')
             file_custody.append((h,canonical_file(path),row))
@@ -364,6 +362,10 @@ def parent(root):
             for h,key,row in file_custody:
                 if canonical(k,h)!=key or file_id(k,h)!=row:raise RuntimeError('Parent file custody changed')
         confirm_inputs()
+        from public_system_receipt import ParentWitness
+        witness=ParentWitness(app);stack.callback(witness.close)
+        system=witness.receipt()
+        print('PUBLIC_PARENT_OS_RECEIPT '+json.dumps(system),flush=True)
         print('PUBLIC_PARENT_EXACT_CODE_AND_PYTHON_HELD',flush=True)
         sec=SA(C.sizeof(SA),None,1)
         createpipe=bind(k,'CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
@@ -440,8 +442,8 @@ def parent(root):
             readers=[threading.Thread(target=supervised_drain,args=(h,n),daemon=True) for h,n in ((parent_out,'child.log'),(parent_err,'stderr.log'))]
             for thread in readers:thread.start()
             if bind(k,'ResumeThread',D,P)(pi.thread)==0xffffffff:raise OSError(C.get_last_error(),'resume child')
-            frame=(json.dumps({'op':'custody','nonce':nonce,'receipt':receipt,'nlp_manifest':manifest_sha,'lane':lane},separators=(',',':'))+'\n').encode('utf-8')
-            if len(frame)>16384:raise RuntimeError('Unbounded custody frame')
+            frame=(json.dumps({'op':'custody','nonce':nonce,'receipt':receipt,'nlp_manifest':manifest_sha,'lane':lane,'system':system},separators=(',',':'))+'\n').encode('utf-8')
+            if len(frame)>65536:raise RuntimeError('Unbounded custody frame')
             offset=0
             while offset<len(frame):
                 ready=C.create_string_buffer(frame[offset:]);written=D()
@@ -452,7 +454,7 @@ def parent(root):
             if wait(pi.process,420000)!=0:raise RuntimeError('Child timed out')
             for thread in readers:thread.join(10)
             if any(t.is_alive() for t in readers) or failures:raise RuntimeError('Pipe drain/closure failed')
-            confirm_inputs();print('PUBLIC_PARENT_CUSTODY_RECHECKED_AFTER_CHILD',flush=True)
+            confirm_inputs();witness.confirm();print('PUBLIC_PARENT_CUSTODY_RECHECKED_AFTER_CHILD',flush=True)
             code=D();require(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(pi.process,C.byref(code)),'child exit')
             stats=ACCOUNTING()
             for _ in range(40):

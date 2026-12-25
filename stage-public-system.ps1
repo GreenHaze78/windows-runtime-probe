@@ -111,7 +111,7 @@ try {
 
     $code=Join-Path $stage 'code'
     New-Item -ItemType Directory -Path $code | Out-Null
-    foreach($n in 'contained_probe.py','public_system_proof.py'){Copy-Item -LiteralPath (Join-Path $PWD $n) -Destination $code}
+    foreach($n in 'contained_probe.py','public_system_proof.py','public_system_receipt.py'){Copy-Item -LiteralPath (Join-Path $PWD $n) -Destination $code}
     & $exe -I -S -B (Join-Path $code 'contained_probe.py') $stage
     if($LASTEXITCODE -ne 0){throw 'Actual zero-capability loaded system image proof refused'}
 } finally {

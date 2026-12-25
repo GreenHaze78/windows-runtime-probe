@@ -1,7 +1,7 @@
-name: Public actual AppContainer system module closure
+name: Public parent-proven protected system image receipt
 on:
   push:
-    branches: [public-system-contained-qualification]
+    branches: [public-system-parent-receipt-qualification]
 permissions:
   contents: read
 concurrency:
@@ -23,9 +23,10 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
-            'contained_probe.py'='472f5e9f020a18b7af216dc3b5d493ad21a3e7631b5414521c2c374e5985b40a'
+            'public_system_receipt.py'='5dc8703a92fe377a39acde9eacca7965d2e396c0c2a7406cdb60910b324283f5'
+            'contained_probe.py'='c7d73534801d9ba1735d4580c68928df91036b4740ca248a091071183827eaec'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
-            'stage-public-system.ps1'='ec52641487f662df0e8ef16ff0297249259aca46f272f8cc68eec1196d55c38a'
+            'stage-public-system.ps1'='2fcd2b3e468e64a9ddf5e424063b3147b5c3b40d32479f8556116557564c64fc'
           }
           foreach($n in $pins.Keys){
             if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public harness digest mismatch'}
@@ -47,9 +48,10 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
-            'contained_probe.py'='472f5e9f020a18b7af216dc3b5d493ad21a3e7631b5414521c2c374e5985b40a'
+            'public_system_receipt.py'='5dc8703a92fe377a39acde9eacca7965d2e396c0c2a7406cdb60910b324283f5'
+            'contained_probe.py'='c7d73534801d9ba1735d4580c68928df91036b4740ca248a091071183827eaec'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
-            'stage-public-system.ps1'='ec52641487f662df0e8ef16ff0297249259aca46f272f8cc68eec1196d55c38a'
+            'stage-public-system.ps1'='2fcd2b3e468e64a9ddf5e424063b3147b5c3b40d32479f8556116557564c64fc'
           }
           foreach($n in $pins.Keys){
             if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public harness digest mismatch'}

@@ -1,0 +1,100 @@
+"""Generic parent-proven protected OS image custody, restricted child exact
+direct-handle proof. No AppContainer root lookup, permission expansion or
+acceptance based on path text alone."""
+import ctypes as C,sys,hashlib
+from pathlib import PureWindowsPath
+from public_system_proof import Verifier,D,I,P,W,FileInfo,UNSAFE,BAD,bind,checked
+def modules(k):
+    bind(k,'GetCurrentProcess',P)
+    bind(k,'K32EnumProcessModulesEx',I,P,C.POINTER(P),D,C.POINTER(D),D)
+    bind(k,'GetModuleFileNameW',D,P,W,D)
+    handles=(P*384)();used=D()
+    checked(k.K32EnumProcessModulesEx(k.GetCurrentProcess(),handles,C.sizeof(handles),C.byref(used),3),'Current process loaded modules')
+    if not 0<used.value<=C.sizeof(handles) or used.value%C.sizeof(P):raise PermissionError('Loaded module extent')
+    rows=[]
+    for h in handles[:used.value//C.sizeof(P)]:
+        buf=C.create_unicode_buffer(1024);n=k.GetModuleFileNameW(h,buf,len(buf))
+        if not h or not 0<n<len(buf):raise PermissionError('Module path unavailable')
+        rows.append((h,PureWindowsPath(buf.value)))
+    if len(set(h for h,_ in rows))!=len(rows):raise PermissionError('Repeated loaded handles')
+    return rows
+class ParentWitness:
+    def __init__(self,app):
+        import sqlite3,winreg,ssl
+        self.v=Verifier();self.held={};self.app=PureWindowsPath(app)
+        try:
+            for _ in range(5):
+                before=modules(self.v.k)
+                names={p.name.casefold() for _,p in before if p.parent==self.v.root}
+                if any(p.parent not in (self.v.root,self.app) for _,p in before):
+                    raise PermissionError('Parent loaded an unexpected non-system local image')
+                if len(names)>128:raise PermissionError('OS proof inventory exceeds bound')
+                for name in sorted(names):
+                    if name in self.held:continue
+                    h=self.v.open(str(self.v.root/name))
+                    try:
+                        ident=self.v.identity(h);canonical=PureWindowsPath(self.v.canonical(h))
+                        if canonical.parent!=self.v.canon or canonical.name.casefold()!=name:raise PermissionError('Parent canonical OS alias differs')
+                        proof=self.v.verify(name,loaded_scope=names,expected_identity=ident)
+                        if not proof['approved'] or proof['embeddedStatus']!='0x0':raise PermissionError('Parent protected embedded image proof refused: '+name)
+                        if self.v.identity(h)!=ident or PureWindowsPath(self.v.canonical(h))!=canonical:raise PermissionError('Parent OS identity changed')
+                        self.held[name]=(h,{'identity':list(ident),'sha256':proof['sha256'],'canonical':str(canonical),'links':proof['links']})
+                        h=None
+                    finally:
+                        if h is not None:checked(self.v.k.CloseHandle(h),'Close refused OS image')
+                after=modules(self.v.k)
+                if before==after:
+                    self.confirm()
+                    return
+            raise PermissionError('Parent OS image inventory remained unstable')
+        except BaseException:
+            self.close();raise
+    def confirm(self):
+        for n,(h,row) in self.held.items():
+            if list(self.v.identity(h))!=row['identity'] or self.v.canonical(h)!=row['canonical']:
+                raise PermissionError('Parent retained protected OS image changed')
+    def receipt(self):
+        self.confirm();return {n:r for n,(_,r) in self.held.items()}
+    def close(self):
+        for name,(h,_) in reversed(tuple(self.held.items())):
+            checked(self.v.k.CloseHandle(h),'Release exact parent OS image')
+            del self.held[name]
+def check_child(app,system):
+    if type(system) is not dict or not 1<=len(system)<=128:raise PermissionError('Bounded parent OS receipt required')
+    import sqlite3,winreg,ssl
+    k=C.WinDLL('kernel32',winmode=0x800,use_last_error=True)
+    for name,rest,args in (('GetSystemDirectoryW',D,(W,D)),('CreateFileW',P,(W,D,D,P,D,D,P)),('CloseHandle',I,(P,)),
+        ('GetFileType',D,(P,)),('GetFileInformationByHandle',I,(P,C.POINTER(FileInfo))),('ReadFile',I,(P,P,D,C.POINTER(D),P))):
+        bind(k,name,rest,*args)
+    root=C.create_unicode_buffer(1024);n=k.GetSystemDirectoryW(root,len(root))
+    if not 0<n<len(root):raise PermissionError('OS native directory unavailable')
+    root=PureWindowsPath(root.value);app=PureWindowsPath(app);seen={}
+    before=modules(k)
+    for _,path in before:
+        if path.parent==app:continue # exact local Python receipt checked separately
+        if path.parent!=root:raise PermissionError('Loaded image outside protected system and exact app-local Python')
+        name=path.name.casefold()
+        if name not in system:raise PermissionError('Unexpected actual loaded system image: '+name)
+        row=system[name]
+        if set(row)!={'identity','sha256','canonical','links'} or row['links']<1:raise PermissionError('Invalid parent OS receipt row')
+        h=k.CreateFileW(str(path),0x80000000,1,None,3,0x00200000|0x08000000,None)
+        if h in (None,0,BAD):raise OSError(C.get_last_error(),'Direct loaded system image')
+        try:
+            def identity():
+                i=FileInfo();checked(k.GetFileInformationByHandle(h,C.byref(i)),'Exact child OS file identity')
+                if k.GetFileType(h)!=1 or i.attrs&(UNSAFE|16) or not i.links or not(i.id_high|i.id_low):raise PermissionError('Unsafe child OS image')
+                return [i.attrs,i.serial,i.id_high,i.id_low,i.links,i.size_high,i.size_low,i.write.hi,i.write.lo]
+            got=identity()
+            if got!=row['identity']:raise PermissionError('Child loaded OS identity differs from retained parent: '+name)
+            size=(got[5]<<32)|got[6]
+            if not 0<size<=128*1024**2:raise PermissionError('Child system image extent refused')
+            dig=hashlib.sha256();buf=C.create_string_buffer(1024*1024);count=0;amount=D()
+            while count<size:
+                checked(k.ReadFile(h,buf,min(len(buf),size-count),C.byref(amount),None),'Read child system image')
+                if not amount.value:raise PermissionError('Short system image')
+                dig.update(buf.raw[:amount.value]);count+=amount.value
+            if dig.hexdigest()!=row['sha256'] or identity()!=got:raise PermissionError('Child OS hash/identity differs')
+            seen[name]={'sha256':dig.hexdigest(),'links':got[4]}
+        finally:checked(k.CloseHandle(h),'Close direct child OS file')
+    if before!=modules(k):raise PermissionError('Child loaded image inventory changed')
+    return seen
