@@ -1,7 +1,7 @@
-name: Public native sibling-state custody and failed-parent recovery
+name: Public native explicit descendant job membership recovery
 on:
   push:
-    branches: [public-failed-parent-recovery-v3]
+    branches: [public-failed-parent-recovery-v4]
 permissions:
   contents: read
 concurrency:
