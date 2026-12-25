@@ -52,7 +52,7 @@ try {
  $ref='96ec4d9823e9d0211944172da35f9f29134af990'
  $git=(Get-Command git.exe -CommandType Application|Select-Object -First 1).Source
  $meta=Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/commits/$ref" -Headers @{'User-Agent'='generic-public-asr-qualification';'Accept'='application/vnd.github+json'} -TimeoutSec 30
- if($meta.sha -ne $ref -or $meta.commit.verification.verified -ne $true -or $meta.commit.verification.reason -ne 'valid' -or $meta.commit.tree.sha -notmatch '^[a-f0-9]{40}$'){throw 'Exact verified upstream commit absent'}
+ if($meta.sha -ne $ref -or $meta.commit.verification.verified -ne $true -or $meta.commit.verification.reason -ne 'valid' -or $meta.commit.tree.sha -ne 'bf31a3c3535eea85fef3bb7e5b4fee55132dc1c3'){throw 'Exact verified upstream commit absent'}
  Write-Host "PUBLIC_SOURCE_VERIFIED $ref tree=$($meta.commit.tree.sha)"
  Run-Native $git @('-c','core.autocrlf=false','init',$source)
  Run-Native $git @('-C',$source,'-c','core.autocrlf=false','-c','protocol.file.allow=never','-c','protocol.ext.allow=never','fetch','--no-tags','--depth=1','https://github.com/ggml-org/whisper.cpp.git',$ref)
@@ -63,15 +63,18 @@ try {
  if($LASTEXITCODE -ne 0 -or !$rows.Count -or $rows.Count -gt 10000){throw 'Unexpected exact source tree extent'}
  $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
  foreach($row in $rows){
-  if($row -notmatch '^(100644|100755) blob ([0-9a-f]{40})\s+([A-Za-z0-9_.+/@-]+)$'){throw "Unsupported link, submodule or source tree path: $row"}
+  if($row -notmatch '^(100644|100755) blob ([0-9a-f]{40})\s+([A-Za-z0-9_.+/@ -]+)$'){throw "Unsupported link, submodule or source tree path: $row"}
   $rel=$Matches[3]
-  if($rel.Split('/') -contains '..' -or $rel.Split('/') -contains '.git' -or !$seen.Add($rel)){throw 'Unsafe or duplicate source path'}
+  if($rel.StartsWith('/') -or !$seen.Add($rel)){throw 'Unsafe or duplicate source path'}
+  foreach($component in $rel.Split('/')){
+   if(!$component -or $component -in '.','..','.git' -or $component.EndsWith('.') -or $component.EndsWith(' ') -or $component -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)'){throw 'Unsafe Windows source component'}
+  }
  }
  Run-Native $git @('-C',$source,'-c','core.autocrlf=false','checkout','--detach','FETCH_HEAD')
  $head=(& $git -C $source rev-parse HEAD).Trim();if($LASTEXITCODE -ne 0 -or $head -ne $ref){throw 'Exact upstream checkout changed'}
  $bytes=[int64]0
  foreach($row in $rows){
-  $null=$row -match '^(100644|100755) blob ([0-9a-f]{40})\s+([A-Za-z0-9_.+/@-]+)$'
+  $null=$row -match '^(100644|100755) blob ([0-9a-f]{40})\s+([A-Za-z0-9_.+/@ -]+)$'
   $hash=$Matches[2];$p=Join-Path $source $Matches[3]
   $f=Get-Item -LiteralPath $p
   if($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $f.Length -gt 128MB){throw 'Unsafe upstream member extent'}

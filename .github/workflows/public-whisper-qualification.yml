@@ -37,7 +37,7 @@ jobs:
             'fixture-9.b64' = 'e976bb70e1540cfebdada86503a8c712daaa9c9d5f9acdd161347229cead2b7f'
             'fixtures.json' = '4717b8121120aeaba7aeb2925624e9a749c186b6d46a7ed4683770a963b4c666'
             'probe.cpp' = '4ad063a272b8dc30f9a0706b52890ef37f3bb3b4f5983fcf11f5cedc20e00c7b'
-            'stage-and-test.ps1' = 'f23d643b93f560512d804de4181953e97de9a6d8a7c44b0f5ce4a3f2ced636fe'
+            'stage-and-test.ps1' = 'f9aa312713af1961fe3e9ee2e5dad75c67f29080b32e602efa3420fc41eb3b53'
           }
           foreach($n in $pins.Keys) {
             $actual=(Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -74,7 +74,7 @@ jobs:
             'fixture-9.b64' = 'e976bb70e1540cfebdada86503a8c712daaa9c9d5f9acdd161347229cead2b7f'
             'fixtures.json' = '4717b8121120aeaba7aeb2925624e9a749c186b6d46a7ed4683770a963b4c666'
             'probe.cpp' = '4ad063a272b8dc30f9a0706b52890ef37f3bb3b4f5983fcf11f5cedc20e00c7b'
-            'stage-and-test.ps1' = 'f23d643b93f560512d804de4181953e97de9a6d8a7c44b0f5ce4a3f2ced636fe'
+            'stage-and-test.ps1' = 'f9aa312713af1961fe3e9ee2e5dad75c67f29080b32e602efa3420fc41eb3b53'
           }
           foreach($n in $pins.Keys) {
             $actual=(Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant()
