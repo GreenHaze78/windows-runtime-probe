@@ -184,6 +184,22 @@ try {
         Fetch ($base+$name) $path
         Verify-Hash $path $pins[$name]
     }
+    # Four exact signed-package build-time libraries are not runtime images.
+    # Move only these verified bytes out of the protected load directory.
+    $buildOnly=@{
+      'onnxruntime.lib'='3bb2e100e5b0ca0c660997ab6ae1670ff3ddf51a30182f6c1f43a57fe4fde55d'
+      'onnxruntime_providers_azure.lib'='e613e7bac11411f810d7dae2932387719402cf91ef16ba66c30351f9dafe90f8'
+      'onnxruntime_providers_shared.lib'='f8c868518a86836b468ba1da145353c4775be0fc440a38da252c9e09540f9e00'
+      'onnxruntime-genai.lib'='82b3f4630e7178210c6c5af01cd795053b4c2ba8b88b18a7026ff8581f5b3880'
+    }
+    $buildDir=Join-Path $stage 'build-only'
+    $null=New-Item -ItemType Directory -Path $buildDir
+    foreach($name in $buildOnly.Keys){
+        $path=Join-Path $bin $name
+        Verify-Hash $path $buildOnly[$name]
+        Move-Item -LiteralPath $path -Destination (Join-Path $buildDir $name)
+    }
+    Write-Host 'Exact four build-only libraries excluded from runtime directory'
     # Keep the test source distinct from exact interpreter files.
     $code=Join-Path $stage 'code'
     $null=New-Item -ItemType Directory -Path $code
