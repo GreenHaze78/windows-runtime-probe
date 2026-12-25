@@ -119,6 +119,59 @@ def permission_witness(exc,expected_winerrors):
     if win not in expected_winerrors and not (win is None and exc.errno in (errno.EACCES,errno.EPERM)):
         raise exc
     return {'errno':exc.errno,'winerror':win}
+class FileTime(C.Structure):
+    _fields_=[('lo',D),('hi',D)]
+class FileInfo(C.Structure):
+    _fields_=[('attributes',D),('created',FileTime),('accessed',FileTime),('written',FileTime),
+      ('serial',D),('size_hi',D),('size_lo',D),('links',D),('idx_hi',D),('idx_lo',D)]
+def file_id(k,h):
+    row=FileInfo()
+    require(bind(k,'GetFileInformationByHandle',B,P,C.POINTER(FileInfo))(h,C.byref(row)),'Get pinned file identity')
+    if row.attributes & (0x10|0x400|0x1000|0x40000|0x400000) or row.links!=1 or not (row.idx_hi or row.idx_lo):
+        raise RuntimeError('Unexpected non-ordinary public runtime file')
+    return [row.serial,row.idx_hi,row.idx_lo,row.size_hi,row.size_lo,row.written.hi,row.written.lo,row.attributes]
+def direct_file(k,path):
+    h=bind(k,'CreateFileW',P,W,D,D,P,D,D,P)(str(path),0x80000000,1,None,3,0x08200000,None)
+    if h in (None,INVALID):raise OSError(C.get_last_error(),'Open exact public file')
+    return h
+def verify_runtime_receipt(k,root,receipt,loaded):
+    # No volume root access or broad ACL grants. The parent retains the
+    # exact read handles; child verifies the actual direct file identity
+    # and hashes. This qualification is not a general path trust policy.
+    names={'python/pythonw.exe','python/python314.dll','python/vcruntime140.dll',
+      'python/vcruntime140_1.dll','runtime/onnxruntime.dll','runtime/onnxruntime-genai.dll',
+      'runtime/msvcp140.dll','runtime/msvcp140_1.dll','runtime/msvcp140_atomic_wait.dll'}
+    if set(receipt)!=names:raise RuntimeError('Unexpected runtime receipt')
+    close=bind(k,'CloseHandle',B,P)
+    final=bind(k,'GetFinalPathNameByHandleW',D,P,W,D,D)
+    diagnostics=[]
+    for relative,(expected,digest) in receipt.items():
+        path=Path(root)/relative
+        h=direct_file(k,path)
+        try:
+            if file_id(k,h)!=expected:raise RuntimeError('Exact direct file identity mismatch')
+            with path.open('rb') as f:
+                if hashlib.file_digest(f,'sha256').hexdigest()!=digest:raise RuntimeError('Exact direct file bytes mismatch')
+            row={'file':relative}
+            for flag,label in ((1,'normalized_guid'),(9,'opened_guid'),(8,'opened_dos')):
+                buf=C.create_unicode_buffer(1024);C.set_last_error(0)
+                n=final(h,buf,len(buf),flag)
+                row[label]={'ok':0<n<len(buf),'error':0 if n else C.get_last_error()}
+            if loaded:
+                name=path.name;module=None
+                if name!='pythonw.exe':
+                    module=bind(k,'GetModuleHandleW',P,W)(name)
+                    if not module:raise RuntimeError('Expected module not loaded')
+                buf=C.create_unicode_buffer(1024)
+                n=bind(k,'GetModuleFileNameW',D,P,W,D)(module,buf,len(buf))
+                if not 0<n<len(buf):raise RuntimeError('Loaded module path unavailable')
+                actual=direct_file(k,buf.value)
+                try:
+                    if file_id(k,actual)!=expected:raise RuntimeError('Loaded module identity mismatch')
+                finally:require(close(actual),'close loaded image handle')
+            diagnostics.append(row)
+        finally:require(close(h),'close direct file handle')
+    child_output('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES '+json.dumps({'loaded':loaded,'rows':diagnostics}))
 class ChildSection:
     def __init__(self,k,handle,size):
         self.k=k;self.handle=handle;self.size=size;self.address=None
@@ -136,7 +189,7 @@ class ChildSection:
     def close(self):
         require(bind(self.k,'UnmapViewOfFile',B,P)(self.address),'Unmap public model')
         require(bind(self.k,'CloseHandle',B,P)(self.handle),'Close public model section')
-def child(entries,secret,ip,appdata,root):
+def child(entries,secret,ip,appdata,root,receipt):
     k,a,_=api();current=bind(k,'GetCurrentProcess',P)()
     global _out
     inp,_out=child_pipes(k)
@@ -164,6 +217,7 @@ def child(entries,secret,ip,appdata,root):
         child_output('PUBLIC_TCP_DENIED '+json.dumps(permission_witness(e,(5,10013))))
     else:raise RuntimeError('Network capability restriction failed')
     child_output('PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC '+json.dumps(path_witness(k,root)))
+    verify_runtime_receipt(k,root,receipt,False)
     from buffer_worker import main
     sections={}
     try:
@@ -172,7 +226,7 @@ def child(entries,secret,ip,appdata,root):
             sections[name]=ChildSection(k,handle,length)
         if set(sections)!=set(('model.onnx','model.onnx.data','genai_config.json','tokenizer_config.json','tokenizer.json')):raise RuntimeError('Missing sections')
         child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
-        main(Path(root),'x64','Name the color of a clear daytime sky. Answer with one word.',sections,lambda v,**kw:child_output(str(v)))
+        main(Path(root),'x64','Name the color of a clear daytime sky. Answer with one word.',sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
     finally:
         for section in reversed(list(sections.values())):section.close()
     child_output('PUBLIC_READ_ONLY_MAPPINGS_CLOSED')
@@ -228,6 +282,13 @@ def parent(root):
             require(bind(k,'DuplicateHandle',B,P,P,P,C.POINTER(P),D,B,D)(current,section,current,C.byref(rh),4,True,0),'duplicate section read-only')
             stack.callback(close,rh)
             entries.append([name,rh.value,length.value])
+        receipt={}
+        for relative in ('python/pythonw.exe','python/python314.dll','python/vcruntime140.dll',
+            'python/vcruntime140_1.dll','runtime/onnxruntime.dll','runtime/onnxruntime-genai.dll',
+            'runtime/msvcp140.dll','runtime/msvcp140_1.dll','runtime/msvcp140_atomic_wait.dll'):
+            path=root/relative;h=direct_file(k,path);stack.callback(close,h)
+            with path.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
+            receipt[relative]=[file_id(k,h),digest]
         print('PUBLIC_PARENT_PINNED_MODEL_SECTIONS_READY',flush=True)
         sec=SA(C.sizeof(SA),None,1)
         createpipe=bind(k,'CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
@@ -278,7 +339,7 @@ def parent(root):
         limits=EXT_LIMIT();limits.basic.flags=0x2000|0x8|0x200;limits.basic.active_limit=1;limits.jobmem=10*1024**3
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=err;si.attributes=C.cast(attrs,P)
-        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',json.dumps(entries,separators=(',',':')),str(root/'model'/'model.onnx'),ip,appdata,str(root)]))
+        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',json.dumps(entries,separators=(',',':')),str(root/'model'/'model.onnx'),ip,appdata,str(root),json.dumps(receipt,separators=(',',':'))]))
         # The previous actual child showed a duplicated Packages/<profile>/AC
         # suffix. Derive the single local-data base from the documented API
         # path instead of inheriting any caller environment variables.
@@ -332,6 +393,9 @@ def parent(root):
       for marker in ('PUBLIC_MEMORY_CONFIG_MODEL_CREATED','GENAI_SHUTDOWN_OK','PUBLIC_READ_ONLY_MAPPINGS_CLOSED'):
           if lines.count(marker)!=1:raise RuntimeError('Missing inference witness: '+marker)
       if lines.count('PUBLIC_LOADED_PATHS_MATCH')!=2:raise RuntimeError('Incomplete loaded path witness')
+      id_lines=[line for line in lines if line.startswith('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES ')]
+      if len(id_lines)!=3:raise RuntimeError('Missing exact runtime identity witnesses')
+      for line in id_lines:print(line,flush=True)
       responses=[json.loads(line) for line in lines if line.startswith('{') and '"answer"' in line]
       if len(responses)!=1 or responses[0]['answer'].strip().casefold().rstrip('.')!='blue' or not responses[0]['finished']:raise RuntimeError('Actual response failed')
       print('PUBLIC_CONTAINED_INFERENCE '+json.dumps(responses[0]),flush=True)
@@ -345,8 +409,8 @@ def parent(root):
       if delete(profile)!=0:raise RuntimeError('Temporary profile cleanup failed')
     print('PUBLIC_TEMPORARY_PROFILE_CLEANED',flush=True)
 if __name__=='__main__':
-    if len(sys.argv)==7 and sys.argv[1]=='--child':
-        try:child(json.loads(sys.argv[2]),sys.argv[3],sys.argv[4],sys.argv[5],sys.argv[6])
+    if len(sys.argv)==8 and sys.argv[1]=='--child':
+        try:child(json.loads(sys.argv[2]),sys.argv[3],sys.argv[4],sys.argv[5],sys.argv[6],json.loads(sys.argv[7]))
         except BaseException as exc:
             # The probe uses no private model or user data. Do not log paths
             # or arbitrary exception text; only class and numeric Win32 code.

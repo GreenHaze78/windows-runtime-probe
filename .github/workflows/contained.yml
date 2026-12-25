@@ -1,7 +1,7 @@
-name: Public x64 contained pipe and traversal qualification
+name: Public x64 contained runtime identity qualification
 on:
   push:
-    branches: [public-contained-pipe-qualification]
+    branches: [public-contained-runtime-identity]
 permissions:
   contents: read
 concurrency:
