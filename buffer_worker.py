@@ -75,7 +75,7 @@ class ReadOnlyMapping:
                     raise C.WinError(C.get_last_error())
                 setattr(self,attr,None)
 
-def main(root, arch, prompt, sections, print):
+def main(root, arch, prompt, sections, print, identity_check):
     if sys.platform != 'win32' or C.sizeof(P) != 8:
         raise RuntimeError('native 64-bit Windows required')
     k = C.WinDLL('kernel32.dll', winmode=SYSTEM32, use_last_error=True)
@@ -116,6 +116,7 @@ def main(root, arch, prompt, sections, print):
                     raise RuntimeError('Missing expected loaded module: '+name)
                 if not os.path.samefile(buf.value,path):
                     raise RuntimeError('Unexpected loaded module location: '+name)
+            identity_check()
             print('PUBLIC_LOADED_PATHS_MATCH',flush=True)
         b = lambda name, ret, *args: bind(g,name,ret,*args)
         error = b('OgaResultGetError',C.c_char_p,P)

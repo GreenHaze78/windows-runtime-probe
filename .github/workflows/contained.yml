@@ -1,7 +1,7 @@
-name: Public ARM64 contained memory inference
+name: Public ARM64 contained runtime identity qualification
 on:
   push:
-    branches: [public-arm64-contained-phi-qualification]
+    branches: [public-arm64-contained-runtime-identity]
 permissions:
   contents: read
 concurrency:
