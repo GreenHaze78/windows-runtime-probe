@@ -107,6 +107,45 @@ def project_conda(raw,pin,lane,unpack=zstd_bounded):
         if name not in info:raise ValueError('Required Conda license absent')
         result['public-conda-license/'+name.rsplit('/',1)[-1]]=info[name]
     return result,omitted
+def project_rebuilt_core(root,lane):
+    evidence=json.loads((root/'rebuilt-core-evidence.json').read_text(encoding='utf-8-sig'))
+    if (evidence['native_arch']!=lane or evidence['two_builds_exact'] is not True or evidence['offline_cargo'] is not True
+        or evidence['source_sha256']!='1e740886083ff95530d694e6a3f09ed914bcf92a496d16acd307c6c3484fc36d'
+        or evidence['cargo_lock_sha256']!='1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'):
+        raise ValueError('Exact independently rebuilt source evidence required')
+    bin=root/'rebuilt-core.pyd';b=bin.read_bytes()
+    if len(b)!=evidence['bytes'] or sha(b)!=evidence['core_sha256']:raise ValueError('Rebuilt native binary identity differs')
+    src=root/'rust-source-stage/source';package=src/'python/pydantic_core'
+    expected={'__init__.py','core_schema.py','py.typed','_pydantic_core/__init__.pyi','_pydantic_core/_schema_gather.pyi'}
+    if {p.relative_to(package).as_posix() for p in package.rglob('*') if p.is_file()}!=expected:
+        raise ValueError('Unexpected upstream Python source package')
+    files={'pydantic_core/'+n:(package/n).read_bytes() for n in expected}
+    tag='win_amd64' if lane=='x64' else 'win_arm64'
+    files[f'pydantic_core/_pydantic_core.cp314-{tag}.pyd']=b
+    dist='pydantic_core-2.50.5.dist-info/'
+    metadata=(src/'PKG-INFO').read_bytes()
+    if b'Name: pydantic_core' not in metadata and b'Name: pydantic-core' not in metadata:raise ValueError('Wrong exact source metadata')
+    if b'Version: 2.50.5' not in metadata:raise ValueError('Wrong exact source version')
+    files[dist+'METADATA']=metadata
+    files[dist+'WHEEL']=(f'Wheel-Version: 1.0\nGenerator: exact-reviewed-cargo-source-rebuild\nRoot-Is-Purelib: false\nTag: cp314-cp314-{tag}\n').encode()
+    files[dist+'licenses/LICENSE']=(src/'LICENSE').read_bytes()
+    files[dist+'source-build-evidence.json']=(root/'rebuilt-core-evidence.json').read_bytes()
+    vendor=root/'rust-source-stage/vendor'
+    vendor_evidence=(root/'rust-source-stage/source-vendor-evidence.json').read_bytes()
+    if sha(vendor_evidence)!=evidence['source_vendor_manifest_sha256']:raise ValueError('Build source license evidence changed')
+    files[dist+'licenses/source-vendor-evidence.json']=vendor_evidence
+    # Preserve actual notices for all exact vendored source crates. This is
+    # a disposable qualification stage, not an install or redistribution.
+    for p in sorted(vendor.iterdir()):
+        for f in sorted(p.iterdir()):
+            if f.is_file() and re.fullmatch(r'(?i)(license|copying|notice|unlicense)(?:[-_.].*)?',f.name):
+                name=dist+'licenses/'+p.name+'/'+f.name;safe(name);files[name]=f.read_bytes()
+    record=dist+'RECORD';out=io.StringIO();writer=csv.writer(out,lineterminator='\n')
+    for n,v in sorted(files.items()):
+        writer.writerow((n,'sha256='+base64.urlsafe_b64encode(hashlib.sha256(v).digest()).decode().rstrip('='),len(v)))
+    writer.writerow((record,'',''));files[record]=out.getvalue().encode()
+    verify_record(files)
+    return files,['previous held Conda binary NOT staged; exact source rebuilt']
 def merge(stage,package):
     for n,b in package.items():
         p=safe(n);key=str(p).casefold();prev=stage.get(key)
@@ -149,6 +188,9 @@ def construct(pins,lane,archives,dest,manifest):
     if dest.exists() or manifest.exists():raise ValueError('Refuse existing stage')
     out={};omits={}
     for name,pin in sorted(pins.items()):
+        if name=='pydantic-core':
+            result,omits[name]=project_rebuilt_core(archives.parent,lane)
+            merge(out,result);continue
         f=archives/pin['filename']
         if not f.is_file() or f.is_symlink() or f.stat().st_size!=pin['size']:raise ValueError('Exact public archive absent')
         b=f.read_bytes()

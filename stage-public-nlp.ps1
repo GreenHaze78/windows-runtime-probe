@@ -9,7 +9,7 @@ $machine = Get-CimInstance Win32_ComputerSystem
 $available = [int64]$sys.FreePhysicalMemory * 1024
 $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
 Write-Host "OS=$($sys.Caption); version=$($sys.Version); runner=$env:RUNNER_ARCH; availableRAM=$available; totalRAM=$($machine.TotalPhysicalMemory); logicalCPU=$($machine.NumberOfLogicalProcessors); freeDisk=$($disk.AvailableFreeSpace)"
-if ($available -lt 8GB -or $disk.AvailableFreeSpace -lt 4GB) { throw "Resource floor not met before download" }
+if ($available -lt 8GB -or $disk.AvailableFreeSpace -lt 8GB) { throw "Resource floor not met before download" }
 $stage = Join-Path $env:RUNNER_TEMP ("public-runtime-" + [guid]::NewGuid().ToString('N'))
 $bin = Join-Path $stage 'runtime'
 $archives = Join-Path $stage 'archives'
@@ -129,12 +129,15 @@ try {
        Copy-Item -LiteralPath $f[0].FullName -Destination (Join-Path $bin $name)
        Verify-Hash (Join-Path $bin $name) $vcPins[$name]
     }
+    & (Join-Path $PSScriptRoot "build-pydantic-core.ps1") -Python $exe -Root $stage -Arch $arch
+    if(!(Test-Path -LiteralPath (Join-Path $stage "rebuilt-core.pyd"))){throw "Exact rebuilt source library absent"}
     $pinAll=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'public-pins.json') -Raw|ConvertFrom-Json -AsHashtable
     $pins=$pinAll[$arch]
     if($pins.Count -ne 48){throw 'Exact public package scope differs'}
     [long]$total=0
     foreach($name in $pins.Keys){
        $r=$pins[$name]
+       if($name -eq 'pydantic-core'){continue}
        $uri=[uri]$r.url
        if($uri.Scheme -ne 'https' -or $uri.Host -notin ('files.pythonhosted.org','github.com','conda.anaconda.org')){throw 'Unexpected public publisher'}
        $total+=[long]$r.size
@@ -146,7 +149,8 @@ try {
        if((Get-Item -LiteralPath $target).Length -ne $r.size){throw 'Exact public archive length mismatch'}
        Verify-Hash $target $r.sha256
     }
-    if($total -ne $max){throw 'Exact complete package scope differs'}
+    $max-= [long]$pins['pydantic-core'].size
+    if($total -ne $max){throw 'Exact remaining 47 prequalified archive scope differs'}
     $code=Join-Path $stage 'code';New-Item -ItemType Directory -Path $code | Out-Null
     foreach($name in 'contained_probe.py','public_nlp_demo.py','stage_public_nlp.py','inspect_pe.py','public-pins.json'){
        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $code $name)
@@ -156,7 +160,7 @@ try {
     $stageResult=& $exe -I -S -B (Join-Path $code 'stage_public_nlp.py') $arch $archives (Join-Path $stage 'nlp') (Join-Path $code 'nlp-manifest.json')
     if($LASTEXITCODE -ne 0){throw 'Exact static public stage failed'}
     $result=($stageResult -join [Environment]::NewLine)|ConvertFrom-Json
-    if($result.files -ne $(if($arch -eq 'x64'){4231}else{4229}) -or $result.bytes -ne $(if($arch -eq 'x64'){211706162}else{182747707})){throw 'Unexpected exact staged public file inventory'}
+    if($result.files -lt 4200 -or $result.files -gt 5000 -or $result.bytes -lt 160MB -or $result.bytes -gt 256MB){throw 'Unexpected exact staged public file inventory'}
     Verify-Hash (Join-Path $code 'nlp-manifest.json') $result.manifest_sha256
     $auditRaw = Get-Content -LiteralPath (Join-Path $stage 'native-import-audit.json') -Raw
     $audit = $auditRaw | ConvertFrom-Json

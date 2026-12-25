@@ -1,0 +1,143 @@
+param([Parameter(Mandatory=$true)][string]$Python,[Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Arch)
+$ErrorActionPreference='Stop';Set-StrictMode -Version Latest;$ProgressPreference='SilentlyContinue'
+if($Arch -notin 'x64','arm64'){throw 'Exact architecture required'}
+$hostTriple=if($Arch -eq 'x64'){'x86_64-pc-windows-msvc'}else{'aarch64-pc-windows-msvc'}
+$env:RUSTUP_AUTO_INSTALL='0'
+$rustup=(Get-Command rustup.exe -CommandType Application|Select-Object -First 1).Source
+$installed=@(& $rustup toolchain list);if($LASTEXITCODE -ne 0){throw 'Existing Rust toolchain inventory failed'}
+ $nativeTools=@($installed | Where-Object {$_ -match "^stable-$hostTriple(?:\s|$)"})
+if($nativeTools.Count -ne 1){throw 'Existing exact native Rust stable toolchain unavailable; no installation attempted'}
+$toolchain="stable-$hostTriple"
+$cargo=(& $rustup which --toolchain $toolchain cargo).Trim();if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cargo -PathType Leaf)){throw 'Existing cargo not available'}
+$rustc=(& $rustup which --toolchain $toolchain rustc).Trim();if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $rustc -PathType Leaf)){throw 'Existing rustc not available'}
+$info=(& $rustc -vV)-join [Environment]::NewLine
+if($LASTEXITCODE -ne 0 -or $info -notmatch "(?m)^host: $hostTriple$" -or $info -notmatch '(?m)^release: (\d+\.\d+\.\d+)'){throw 'Exact native Rust compiler identity missing'}
+$version=[version]$Matches[1];if($version -lt [version]'1.88.0'){throw 'Existing compiler too old'}
+Write-Host "PUBLIC_EXISTING_RUST_NATIVE $info"
+Write-Host "PUBLIC_EXISTING_RUSTC_SHA256 $((Get-FileHash -LiteralPath $rustc -Algorithm SHA256).Hash.ToLowerInvariant())"
+Write-Host "PUBLIC_EXISTING_CARGO_SHA256 $((Get-FileHash -LiteralPath $cargo -Algorithm SHA256).Hash.ToLowerInvariant())"
+& $cargo --version --verbose;if($LASTEXITCODE -ne 0){throw 'Existing cargo identity failed'}
+$vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+function Verify-MS([string]$p){
+ $sig=Get-AuthenticodeSignature -LiteralPath $p
+ if($sig.Status -ne 'Valid' -or !$sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'Microsoft Corporation'){throw 'Existing MSVC tool publisher refused'}
+ Write-Host "PUBLIC_EXISTING_MSVC $p $($sig.SignerCertificate.Thumbprint) $((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant())"
+}
+Verify-MS $vswhere
+$vs=(& $vswhere -latest -products '*' -property installationPath|Select-Object -First 1);if($LASTEXITCODE -ne 0 -or !$vs){throw 'No existing Visual Studio'}
+$vc=Get-ChildItem -LiteralPath (Join-Path $vs 'VC/Tools/MSVC') -Directory | Sort-Object {[version]$_.Name} -Descending | Select-Object -First 1
+$targetTools=Join-Path $vc.FullName "bin/Host$Arch/$Arch"
+foreach($n in 'link.exe','lib.exe','dumpbin.exe','cl.exe'){Verify-MS (Join-Path $targetTools $n)}
+# Existing native toolchain environment supplied from the locally installed
+# VS developer command script; no tool downloads or system installation.
+$dev=Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+if(!(Test-Path -LiteralPath $dev -PathType Leaf)){throw 'Existing VS environment setup missing'}
+$lines=& $env:ComSpec /d /s /c "`"`"$dev`" -arch=$Arch -host_arch=$Arch >nul && set`""
+if($LASTEXITCODE -ne 0){throw 'Existing toolchain environment failed'}
+foreach($line in $lines){
+ if($line -match '^([^=]+)=(.*)$' -and $Matches[1] -in 'PATH','LIB','LIBPATH','INCLUDE','WindowsSdkDir','WindowsSDKVersion','VCToolsInstallDir'){
+  [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')
+ }
+}
+$env:PATH="$targetTools;"+$env:PATH
+$env:RUSTC=$rustc;$env:RUSTUP_TOOLCHAIN=$toolchain;$env:PYO3_PYTHON=$Python
+$env:PYO3_BUILD_EXTENSION_MODULE='1';$env:PYO3_USE_RAW_DYLIB='1'
+$env:CARGO_NET_OFFLINE='true';$env:CARGO_INCREMENTAL='0'
+$env:CARGO_BUILD_JOBS='2'
+$env:CARGO_HOME=Join-Path $Root 'cargo-home';New-Item -ItemType Directory -Path $env:CARGO_HOME|Out-Null
+$vendorRoot=Join-Path $Root 'rust-source-stage';$archives=Join-Path $Root 'rust-source-archives'
+New-Item -ItemType Directory -Path $archives|Out-Null
+$planPath=Join-Path $PSScriptRoot 'exact-public-source-plan.json'
+if((Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne '39bb96f311f0af6b6cd2e61f0037c7318d2f95f1890af4e7adc73fb58ddb128a'){throw 'Exact source scope changed'}
+$plan=Get-Content -LiteralPath $planPath -Raw|ConvertFrom-Json
+if(@($plan.crates).Count -ne 101){throw 'Exact crate scope differs'}
+function Fetch-Exact([string]$url,[string]$path,[string]$sha){
+ $u=[uri]$url
+ if($u.Scheme -ne 'https' -or $u.Host -notin 'pypi.org','static.crates.io'){throw 'Unexpected source publisher'}
+ & ((Get-Command curl.exe -CommandType Application|Select-Object -First 1).Source) --fail --location --silent --show-error --retry 1 --connect-timeout 30 --max-time 120 --max-filesize 134217728 --proto '=https' --proto-redir '=https' --output $path $url
+ if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $path -PathType Leaf)){throw 'Exact source archive download failed'}
+ $file=Get-Item -LiteralPath $path
+ if($file.Length -lt 1 -or $file.Length -gt 128MB -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha){throw 'Exact source archive hash mismatch'}
+ return $file.Length
+}
+$bytes=[int64](Fetch-Exact $plan.source.url (Join-Path $archives $plan.source.name) $plan.source.sha256)
+# Registry index independently corroborates each exact checksum and yanked
+# status; the Git release lock and source sdist are separately pinned.
+foreach($crate in $plan.crates){
+ $name=[string]$crate.name;$v=[string]$crate.version
+ if($name -notmatch '^[a-z0-9_-]+$' -or $v -notmatch '^[0-9A-Za-z.+-]+$'){throw 'Unexpected registry path'}
+ $index=if($name.Length -eq 1){"1/$name"}elseif($name.Length -eq 2){"2/$name"}elseif($name.Length -eq 3){"3/$($name.Substring(0,1))/$name"}else{"$($name.Substring(0,2))/$($name.Substring(2,2))/$name"}
+ $metadata=Invoke-WebRequest -Uri "https://index.crates.io/$index" -TimeoutSec 30
+ $rows=@($metadata.Content -split "`n"|Where-Object {$_}|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.vers -eq $v})
+ if($rows.Count -ne 1 -or $rows[0].cksum -ne $crate.sha256 -or $rows[0].yanked -eq $true){throw "Registry source lock or yanked status refused: $name $v"}
+ $bytes+=[int64](Fetch-Exact $crate.url (Join-Path $archives "$name-$v.crate") $crate.sha256)
+ if($bytes -gt 256MB){throw 'Public source archives exceed total ceiling'}
+ Write-Host "PUBLIC_LOCKED_CRATE $name $v $($crate.sha256)"
+}
+Write-Host "PUBLIC_ALL_EXACT_SOURCE_ARCHIVES bytes=$bytes"
+& $Python -I -S -B (Join-Path $PSScriptRoot 'stage_crates.py') $archives $vendorRoot
+if($LASTEXITCODE -ne 0){throw 'Exact source staging failed'}
+$src=Join-Path $vendorRoot 'source';$vendor=Join-Path $vendorRoot 'vendor'
+$cfg=Join-Path $env:CARGO_HOME 'config.toml'
+$escaped=$vendor.Replace('\','/')
+@"
+[source.crates-io]
+replace-with = "exact-vendored-sources"
+[source.exact-vendored-sources]
+directory = "$escaped"
+[net]
+offline = true
+"@|Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
+# Existing Rust source tree, no pip or maturin installer. Cargo uses only
+# verified vendored ordinary files. Build scripts are executed on the public
+# disposable runner; Cargo offline is not whole-runner network isolation.
+$rootRemap=$Root.Replace('\','/')
+$env:RUSTFLAGS="-C force-frame-pointers=yes -C control-flow-guard=yes -C link-arg=/guard:cf -C link-arg=/DYNAMICBASE -C link-arg=/NXCOMPAT -C link-arg=/Brepro --remap-path-prefix=$rootRemap=C:/public-source-build"
+$env:CARGO_PROFILE_RELEASE_STRIP='symbols';$env:CARGO_PROFILE_RELEASE_LTO='fat'
+$outputs=@()
+for($pass=1;$pass -le 2;$pass++){
+ $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory*1024
+ $disk=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Root))
+ if($free -lt 6GB -or $disk.AvailableFreeSpace -lt 5GB){throw 'Source build resource floor not met'}
+ $env:CARGO_TARGET_DIR=Join-Path $Root "rust-target"
+ if(Test-Path -LiteralPath $env:CARGO_TARGET_DIR){throw "Fresh independent build target required"}
+ $log=Join-Path $Root "rust-build-$pass.log"
+ Push-Location -LiteralPath $src
+ try{
+  & $cargo build --release --lib --target $hostTriple --locked --offline --jobs 2 2>&1 | Tee-Object -FilePath $log
+  if($LASTEXITCODE -ne 0){throw "Exact offline Cargo build $pass failed"}
+ }finally{Pop-Location}
+ $dll=Join-Path $env:CARGO_TARGET_DIR "$hostTriple/release/_pydantic_core.dll"
+ if(!(Test-Path -LiteralPath $dll -PathType Leaf)){throw 'Expected exact built core library missing'}
+ $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+ $saved=Join-Path $Root "rebuilt-pass-$pass.dll"
+ Copy-Item -LiteralPath $dll -Destination $saved
+ $outputs+=@{pass=$pass;sha256=$hash;bytes=(Get-Item -LiteralPath $saved).Length;path=$saved}
+ Remove-Item -LiteralPath $env:CARGO_TARGET_DIR -Recurse -Force
+ if(Test-Path -LiteralPath $env:CARGO_TARGET_DIR){throw 'Disposable build tree cleanup failed'}
+ Write-Host "PUBLIC_REPRODUCIBLE_CORE_PASS $pass $hash $((Get-Item -LiteralPath $dll).Length)"
+}
+if($outputs[0].sha256 -ne $outputs[1].sha256 -or $outputs[0].bytes -ne $outputs[1].bytes){throw 'Two independent exact source builds were not byte-identical; refuse replacement'}
+$built=Join-Path $Root 'rebuilt-core.pyd'
+Copy-Item -LiteralPath $outputs[0].path -Destination $built
+& (Join-Path $targetTools 'dumpbin.exe') /HEADERS $built
+if($LASTEXITCODE -ne 0){throw 'Native header inspection failed'}
+& (Join-Path $targetTools 'dumpbin.exe') /LOADCONFIG $built
+if($LASTEXITCODE -ne 0){throw 'Native load config inspection failed'}
+& (Join-Path $targetTools 'dumpbin.exe') /DEPENDENTS $built
+if($LASTEXITCODE -ne 0){throw 'Native import inspection failed'}
+$evidence=@{source_sha256=$plan.source.sha256;cargo_lock_sha256=$plan.cargo_lock_sha256;core_sha256=$outputs[0].sha256;bytes=$outputs[0].bytes;native_arch=$Arch;two_builds_exact=$true;offline_cargo=$true;compiler=$info;source_vendor_manifest_sha256=(Get-FileHash -LiteralPath (Join-Path $vendorRoot 'source-vendor-evidence.json') -Algorithm SHA256).Hash.ToLowerInvariant()}
+$evidence|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $Root 'rebuilt-core-evidence.json') -Encoding utf8NoBOM
+Write-Host "PUBLIC_REBUILT_CORE_QUALIFIED_BUILD $($outputs[0].sha256)"
+# Exact rebuilt native PE hardening bits: dynamic base (0x40), NX (0x100), CFG (0x4000).
+$f=[IO.File]::OpenRead($built);$r=[IO.BinaryReader]::new($f)
+try{
+ if($r.ReadUInt16() -ne 0x5a4d){throw 'Not PE'}
+ $f.Position=0x3c;$o=$r.ReadUInt32();if($o -gt $f.Length-96){throw 'Invalid PE header'}
+ $f.Position=$o;if($r.ReadUInt32() -ne 0x4550){throw 'Invalid PE signature'}
+ $m=$r.ReadUInt16();$expected=if($Arch -eq 'x64'){0x8664}else{0xaa64}
+ if($m -ne $expected){throw 'Wrong rebuilt core PE architecture'}
+ $f.Position=$o+24;if($r.ReadUInt16() -ne 0x20b){throw 'Expected PE32+'}
+ $f.Position=$o+24+70;if(($r.ReadUInt16() -band 0x4140) -ne 0x4140){throw 'Rebuilt native core missing ASLR/NX/CFG'}
+}finally{$r.Dispose();$f.Dispose()}
+
