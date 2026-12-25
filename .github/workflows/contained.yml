@@ -1,7 +1,7 @@
-name: Public native bounded descendant exit witness
+name: Public native pre-release descendant witness and exact sibling state
 on:
   push:
-    branches: [public-failed-parent-recovery-v5]
+    branches: [public-failed-parent-recovery-v6]
 permissions:
   contents: read
 concurrency:

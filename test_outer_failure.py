@@ -74,6 +74,13 @@ os._exit(23)
             if wait_status!=258 or account.active<2 or not in_job.value:
                 raise RuntimeError('Expected active descendant inside exact outer Job')
             (state/'exit-now').write_bytes(b'x')
+        actual_close=lease.close
+        def checked_close():
+            if child and bind(k,'WaitForSingleObject',D,P,D)(child,0)!=0:
+                raise RuntimeError('Source release attempted before descendant signaled')
+            actual_close()
+            if child:print('PUBLIC_DESCENDANT_SIGNALED_BEFORE_SOURCE_RELEASE',flush=True)
+        lease.close=checked_close
         owner=CustodiedJob([lease],OuterJob)
         try:
             try:owner.run(start,20)
