@@ -111,8 +111,15 @@ def project_rebuilt_core(root,lane):
     evidence=json.loads((root/'rebuilt-core-evidence.json').read_text(encoding='utf-8-sig'))
     if (evidence['native_arch']!=lane or evidence['two_builds_exact'] is not True or evidence['offline_cargo'] is not True
         or evidence['source_sha256']!='1e740886083ff95530d694e6a3f09ed914bcf92a496d16acd307c6c3484fc36d'
-        or evidence['cargo_lock_sha256']!='1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'):
+        or evidence['cargo_lock_sha256']!='4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e'
+        or evidence['upstream_cargo_lock_sha256']!='1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444'):
         raise ValueError('Exact independently rebuilt source evidence required')
+    count=evidence.get('builds_this_run');prior=evidence.get('matched_prior_two_builds')
+    known={'x64':{'sha256':'8d8ca2f1b575a226ec7c6e218742ca6db665b9ceda69329efbe5d563f951c3e1','bytes':6092800,'run':51851513018,'job':160305237410,'commit':'7b1ae08e542af7ee89e0f3790af1c3cb86551785'}, 'arm64':{'sha256':'cb88ffb37e9bda5ce5a659b648a3615b6a92e4405e46f76ca7b563cea604aa7a','bytes':5210112,'run':51851513018,'job':160306754537,'commit':'7b1ae08e542af7ee89e0f3790af1c3cb86551785'}}
+    if count==1:
+        if prior!=known.get(lane) or not prior or prior['sha256']!=evidence['core_sha256'] or prior['bytes']!=evidence['bytes']:
+            raise ValueError('Fresh build does not match independently verified previous pair')
+    elif count!=2 or prior is not None:raise ValueError('Unverified exact reproducibility evidence')
     bin=root/'rebuilt-core.pyd';b=bin.read_bytes()
     if len(b)!=evidence['bytes'] or sha(b)!=evidence['core_sha256']:raise ValueError('Rebuilt native binary identity differs')
     src=root/'rust-source-stage/source';package=src/'python/pydantic_core'
