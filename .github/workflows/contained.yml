@@ -1,7 +1,7 @@
-name: Public x64 nested process tree and source custody qualification
+name: Public x64 Phi-4 heldout reasoning and technical evaluation
 on:
   push:
-    branches: [public-outer-job-source-custody-x64]
+    branches: [public-phi4-heldout-reasoning-x64]
 permissions:
   contents: read
 concurrency:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Qualify actual contained public CPU inference
+      - name: Evaluate fresh public reasoning prompts under actual native containment
         shell: pwsh
         env:
           PROBE_ARCH: x64
