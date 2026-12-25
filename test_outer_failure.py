@@ -80,7 +80,13 @@ os._exit(23)
             except RuntimeError as exc:
                 if 'Outer parent failed or descendant remains: 23/' not in str(exc):raise
             else:raise RuntimeError('Unexpected successful failed-parent fixture')
-            if not child or bind(k,'WaitForSingleObject',D,P,D)(child,0)!=0 or owner.job is not None or owner.leases or lease.live:
+            if not child:raise RuntimeError('Descendant witness absent')
+            code=D();wait_after=bind(k,'WaitForSingleObject',D,P,D)(child,10000)
+            require(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(child,C.byref(code)),'descendant final exit code')
+            result={'child_wait_after':int(wait_after),'child_exit_after':int(code.value),
+                    'outer_job_closed':owner.job is None,'remaining_leases':len(owner.leases),'remaining_source_handles':len(lease.live)}
+            print('PUBLIC_DESCENDANT_POST_CLEANUP '+json.dumps(result),flush=True)
+            if wait_after!=0 or owner.job is not None or owner.leases or lease.live:
                 raise RuntimeError('Failed-parent descendant or custody remained')
             print('PUBLIC_OUTER_FAILURE_REAPED_DESCENDANT '+json.dumps(observed|{'descendant_signaled':True,'source_lease_closed':True}),flush=True)
         finally:

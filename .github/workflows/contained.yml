@@ -1,7 +1,7 @@
-name: Public native explicit descendant job membership recovery
+name: Public native bounded descendant exit witness
 on:
   push:
-    branches: [public-failed-parent-recovery-v4]
+    branches: [public-failed-parent-recovery-v5]
 permissions:
   contents: read
 concurrency:
