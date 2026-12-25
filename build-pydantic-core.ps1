@@ -10,9 +10,14 @@ if($nativeTools.Count -ne 1){throw 'Existing exact native Rust stable toolchain 
 $toolchain="stable-$hostTriple"
 $cargo=(& $rustup which --toolchain $toolchain cargo).Trim();if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cargo -PathType Leaf)){throw 'Existing cargo not available'}
 $rustc=(& $rustup which --toolchain $toolchain rustc).Trim();if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $rustc -PathType Leaf)){throw 'Existing rustc not available'}
-$info=(& $rustc -vV)-join [Environment]::NewLine
-if($LASTEXITCODE -ne 0 -or $info -notmatch "(?m)^host: $hostTriple$" -or $info -notmatch '(?m)^release: (\d+\.\d+\.\d+)'){throw 'Exact native Rust compiler identity missing'}
-$version=[version]$Matches[1];if($version -lt [version]'1.88.0'){throw 'Existing compiler too old'}
+$rustInfo=@(& $rustc -vV)
+$rustExit=$LASTEXITCODE
+$info=($rustInfo -join "`n").Replace("`r","")
+Write-Host "PUBLIC_EXISTING_RUST_INVENTORY $info"
+$hostLine=[regex]::Match($info,'(?m)^host: ([^\r\n]+)$')
+$releaseLine=[regex]::Match($info,'(?m)^release: (\d+\.\d+\.\d+)')
+if($rustExit -ne 0 -or !$hostLine.Success -or $hostLine.Groups[1].Value -ne $hostTriple -or !$releaseLine.Success){throw 'Exact native Rust compiler identity missing'}
+$version=[version]$releaseLine.Groups[1].Value;if($version -lt [version]'1.88.0'){throw 'Existing compiler too old'}
 Write-Host "PUBLIC_EXISTING_RUST_NATIVE $info"
 Write-Host "PUBLIC_EXISTING_RUSTC_SHA256 $((Get-FileHash -LiteralPath $rustc -Algorithm SHA256).Hash.ToLowerInvariant())"
 Write-Host "PUBLIC_EXISTING_CARGO_SHA256 $((Get-FileHash -LiteralPath $cargo -Algorithm SHA256).Hash.ToLowerInvariant())"
