@@ -22,7 +22,7 @@ jobs:
           PROBE_ARCH: x64
         run: ./stage-tree.ps1
   storage-arm64:
-    needs: failure-x64
+    needs: storage-x64
     if: always() && github.event.repository.visibility == 'public'
     runs-on: windows-11-arm
     timeout-minutes: 10
