@@ -177,55 +177,67 @@ def main(root, arch, prompt, sections, print, identity_check):
             if device.lower() != 'cpu':
                 raise RuntimeError('CPU provider required, got '+device)
             tok = create('OgaCreateTokenizer','OgaDestroyTokenizer',(P,model))
-            seq = create('OgaCreateSequences','OgaDestroySequences')
-            template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
-            messages = json.dumps([{'role':'user','content':prompt}]).encode('utf-8')
-            token_start=time.perf_counter()
-            formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
-            check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
-            tokenize_seconds=time.perf_counter()-token_start
-            n = b('OgaSequencesGetSequenceCount',SZ,P,SZ)(seq,0)
-            if not (0 < n <= 512):
-                raise RuntimeError('unexpected input token count')
-            parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
-            check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+32)))
-            check(b('OgaGeneratorParamsSetSearchBool',P,P,C.c_char_p,C.c_bool)(parms,b'do_sample',False))
-            gen = create('OgaCreateGenerator','OgaDestroyGenerator',(P,model),(P,parms))
-            start = time.perf_counter()
-            check(b('OgaGenerator_AppendTokenSequences',P,P,P)(gen,seq))
-            done = b('OgaGenerator_IsDone',C.c_bool,P)
-            next_token = b('OgaGenerator_GenerateNextToken',P,P)
-            count_fn = b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
-            get_data = b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
-            first = None
-            for _ in range(32):
-                if done(gen):
-                    break
-                check(next_token(gen))
-                if first is None:
-                    first = time.perf_counter() - start
-            elapsed = time.perf_counter()-start
-            total = count_fn(gen,0)
-            if not (n < total <= n+32):
-                raise RuntimeError('unexpected generated token count')
-            data = get_data(gen,0)
-            if not data:
-                raise RuntimeError('null output tokens')
-            generated = (TOKEN*(total-n))(*[data[i] for i in range(n,total)])
-            decode = b('OgaTokenizerDecode',P,P,TOKEN_PTR,SZ,P_OUT)
-            answer = take_string(lambda out: decode(tok,generated,len(generated),out))
-            if not answer.strip():
-                raise RuntimeError('empty decoded response')
-            verify_loaded_paths()
-            cnt = Counters()
-            cnt.cb = C.sizeof(cnt)
-            if not bind(k,'K32GetProcessMemoryInfo',C.c_int,P,C.POINTER(Counters),C.c_ulong)(proc,C.byref(cnt),cnt.cb):
-                raise C.WinError(C.get_last_error())
-            print(json.dumps({'device':device,'prompt':prompt,'answer':answer,
-                'tokens':total-n,'input_tokens':n,'load_seconds':model_load,'tokenize_seconds':tokenize_seconds,
-                'tokens_per_second_including_prefill':(total-n)/elapsed,
-                'first_token_seconds':first,'generation_seconds':elapsed,
-                'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen))}),flush=True)
+            if type(prompt) is not list or not 2<=len(prompt)<=8 or any(type(p) is not str or not p.strip() or len(p)>512 for p in prompt):
+                raise RuntimeError('Unexpected bounded public test prompts')
+            prompts=tuple(prompt)
+            base_handles=len(cleanup)
+            for case_index,prompt in enumerate(prompts):
+                try:
+                    seq = create('OgaCreateSequences','OgaDestroySequences')
+                    template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
+                    messages = json.dumps([{'role':'system','content':'You are a careful assistant. Check calculations, logic and facts before responding. Follow the requested answer format. If uncertain, state uncertainty rather than guessing.'},{'role':'user','content':prompt}]).encode('utf-8')
+                    token_start=time.perf_counter()
+                    formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
+                    check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
+                    tokenize_seconds=time.perf_counter()-token_start
+                    n = b('OgaSequencesGetSequenceCount',SZ,P,SZ)(seq,0)
+                    if not (0 < n <= 512):
+                        raise RuntimeError('unexpected input token count')
+                    parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
+                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+64)))
+                    check(b('OgaGeneratorParamsSetSearchBool',P,P,C.c_char_p,C.c_bool)(parms,b'do_sample',False))
+                    gen = create('OgaCreateGenerator','OgaDestroyGenerator',(P,model),(P,parms))
+                    start = time.perf_counter()
+                    check(b('OgaGenerator_AppendTokenSequences',P,P,P)(gen,seq))
+                    done = b('OgaGenerator_IsDone',C.c_bool,P)
+                    next_token = b('OgaGenerator_GenerateNextToken',P,P)
+                    count_fn = b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
+                    get_data = b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
+                    first = None
+                    for _ in range(64):
+                        if done(gen):
+                            break
+                        check(next_token(gen))
+                        if first is None:
+                            first = time.perf_counter() - start
+                    elapsed = time.perf_counter()-start
+                    total = count_fn(gen,0)
+                    if not (n < total <= n+64):
+                        raise RuntimeError('unexpected generated token count')
+                    data = get_data(gen,0)
+                    if not data:
+                        raise RuntimeError('null output tokens')
+                    generated = (TOKEN*(total-n))(*[data[i] for i in range(n,total)])
+                    decode = b('OgaTokenizerDecode',P,P,TOKEN_PTR,SZ,P_OUT)
+                    answer = take_string(lambda out: decode(tok,generated,len(generated),out))
+                    if not answer.strip():
+                        raise RuntimeError('empty decoded response')
+                    verify_loaded_paths()
+                    cnt = Counters()
+                    cnt.cb = C.sizeof(cnt)
+                    if not bind(k,'K32GetProcessMemoryInfo',C.c_int,P,C.POINTER(Counters),C.c_ulong)(proc,C.byref(cnt),cnt.cb):
+                        raise C.WinError(C.get_last_error())
+                    print(json.dumps({'device':device,'prompt':prompt,'answer':answer,
+                        'tokens':total-n,'input_tokens':n,'load_seconds':model_load,'tokenize_seconds':tokenize_seconds,
+                        'tokens_per_second_including_prefill':(total-n)/elapsed,
+                        'first_token_seconds':first,'generation_seconds':elapsed,
+                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':(total-n)==64,'case_index':case_index}),flush=True)
+                finally:
+                    # Each case has a fresh independent sequence, parameters
+                    # and generator. Do not reuse context or KV between cases.
+                    while len(cleanup)>base_handles:
+                        destroy,obj=cleanup.pop()
+                        destroy(obj)
         finally:
             # Reverse creation order. Shutdown only after all opaque handles destroyed.
             for destroy, obj in reversed(cleanup):
