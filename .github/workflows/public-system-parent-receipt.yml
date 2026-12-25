@@ -23,7 +23,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
-            'public_system_receipt.py'='5dc8703a92fe377a39acde9eacca7965d2e396c0c2a7406cdb60910b324283f5'
+            'public_system_receipt.py'='161be9d33ced3747e23d24337375f17fb7816bc73b617562ed472baa0cb08d64'
             'contained_probe.py'='c7d73534801d9ba1735d4580c68928df91036b4740ca248a091071183827eaec'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
             'stage-public-system.ps1'='2fcd2b3e468e64a9ddf5e424063b3147b5c3b40d32479f8556116557564c64fc'
@@ -48,7 +48,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
-            'public_system_receipt.py'='5dc8703a92fe377a39acde9eacca7965d2e396c0c2a7406cdb60910b324283f5'
+            'public_system_receipt.py'='161be9d33ced3747e23d24337375f17fb7816bc73b617562ed472baa0cb08d64'
             'contained_probe.py'='c7d73534801d9ba1735d4580c68928df91036b4740ca248a091071183827eaec'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
             'stage-public-system.ps1'='2fcd2b3e468e64a9ddf5e424063b3147b5c3b40d32479f8556116557564c64fc'

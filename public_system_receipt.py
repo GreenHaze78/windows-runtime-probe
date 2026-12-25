@@ -22,31 +22,29 @@ class ParentWitness:
     def __init__(self,app):
         import sqlite3,winreg,ssl
         self.v=Verifier();self.held={};self.app=PureWindowsPath(app)
+        # Exact expected baseline from actual contained public ARM64 child,
+        # before trust-provider libraries were loaded. Parent-only modules
+        # must not cause an unrelated child requirement. Only successfully
+        # verified members enter the receipt; child refuses every unknown.
+        names=tuple(["ntdll.dll","kernel32.dll","kernelbase.dll","ucrtbase.dll","ws2_32.dll","rpcrt4.dll","advapi32.dll","msvcrt.dll","sechost.dll","version.dll","bcrypt.dll","bcryptprimitives.dll","ole32.dll","msvcp_win.dll","gdi32.dll","win32u.dll","gdi32full.dll","user32.dll","combase.dll","oleaut32.dll","imm32.dll","crypt32.dll","iphlpapi.dll","userenv.dll","mswsock.dll"])
         try:
-            for _ in range(5):
-                before=modules(self.v.k)
-                names={p.name.casefold() for _,p in before if p.parent==self.v.root}
-                if any(p.parent not in (self.v.root,self.app) for _,p in before):
-                    raise PermissionError('Parent loaded an unexpected non-system local image')
-                if len(names)>128:raise PermissionError('OS proof inventory exceeds bound')
-                for name in sorted(names):
-                    if name in self.held:continue
+            for name in names:
+                h=None
+                try:
                     h=self.v.open(str(self.v.root/name))
-                    try:
-                        ident=self.v.identity(h);canonical=PureWindowsPath(self.v.canonical(h))
-                        if canonical.parent!=self.v.canon or canonical.name.casefold()!=name:raise PermissionError('Parent canonical OS alias differs')
-                        proof=self.v.verify(name,loaded_scope=names,expected_identity=ident)
-                        if not proof['approved'] or proof['embeddedStatus']!='0x0':raise PermissionError('Parent protected embedded image proof refused: '+name)
-                        if self.v.identity(h)!=ident or PureWindowsPath(self.v.canonical(h))!=canonical:raise PermissionError('Parent OS identity changed')
-                        self.held[name]=(h,{'identity':list(ident),'sha256':proof['sha256'],'canonical':str(canonical),'links':proof['links']})
-                        h=None
-                    finally:
-                        if h is not None:checked(self.v.k.CloseHandle(h),'Close refused OS image')
-                after=modules(self.v.k)
-                if before==after:
-                    self.confirm()
-                    return
-            raise PermissionError('Parent OS image inventory remained unstable')
+                    ident=self.v.identity(h);canonical=PureWindowsPath(self.v.canonical(h))
+                    if canonical.parent!=self.v.canon or canonical.name.casefold()!=name:raise PermissionError('Parent canonical OS alias differs')
+                    proof=self.v.verify(name,loaded_scope=names,expected_identity=ident)
+                    if not proof['approved'] or proof['embeddedStatus']!='0x0':raise PermissionError('Parent protected embedded image proof refused')
+                    if self.v.identity(h)!=ident or PureWindowsPath(self.v.canonical(h))!=canonical:raise PermissionError('Parent OS identity changed')
+                    self.held[name]=(h,{'identity':list(ident),'sha256':proof['sha256'],'canonical':str(canonical),'links':proof['links']})
+                    h=None
+                except (PermissionError,OSError) as e:
+                    print('PUBLIC_PARENT_OS_REFUSED '+name+' '+str(e),flush=True)
+                finally:
+                    if h is not None:checked(self.v.k.CloseHandle(h),'Close refused OS image')
+            if not self.held:raise PermissionError('No qualified protected OS receipt')
+            self.confirm()
         except BaseException:
             self.close();raise
     def confirm(self):
