@@ -1,7 +1,7 @@
-name: Public canonical volume and isolated interpreter trust
+name: Public held source and exact ACL restoration
 on:
   push:
-    branches: [public-canonical-trust-and-isolated-cli]
+    branches: [public-held-source-acl-atomicity]
 permissions:
   contents: read
 concurrency:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify signed canonical path with isolated interpreter
+      - name: Verify direct ACL scope under continuous source custody
         shell: pwsh
         env:
           PROBE_ARCH: x64
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify signed canonical path with isolated interpreter
+      - name: Verify direct ACL scope under continuous source custody
         shell: pwsh
         env:
           PROBE_ARCH: arm64
