@@ -1,7 +1,7 @@
-name: Public offline Whisper native bounded ABI qualification
+name: Public temporary transfer of requalified native recognition builds
 on:
   push:
-    branches: [public-whisper-abi-qualification]
+    branches: [public-whisper-transfer]
 permissions:
   contents: read
 concurrency:
@@ -40,13 +40,27 @@ jobs:
             'probe.cpp' = '6beae90795e9c4c51c00fd12a74503418c69cca9206866a577a280abd476a704'
             'recognizer_abi.cpp' = 'bee4a89724373e5e34857aeed9e863388410b9d645ed589ec89277273c3dd268'
             'recognizer_abi.h' = 'b2f3830bc73e042615d5c9c0e5a16a2cb7cd6f6816a54527ed1021058c14d251'
-            'stage-and-test.ps1' = '3aedb86343e2ad0b21159c44a1ab072a3d36b4ecf8ca84b4b5d9036934801ffe'
+            'stage-and-test.ps1' = '952843c32146b5bff4302bae5620762f2b28ce36e2c9e46c46ddb73269ef2dc9'
           }
           foreach($n in $pins.Keys) {
             $actual=(Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant()
             if($actual -ne $pins[$n]) {throw "Exact generic source mismatch: $n observed $actual"}
           }
           & ./stage-and-test.ps1
+      - name: Temporary exact public-only native DLL transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-asr-core-x64
+          path: ${{ runner.temp }}/public-asr-transfer-x64
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 6
+      - name: Remove exact temporary transfer directory
+        if: always()
+        shell: pwsh
+        run: |
+          $p=Join-Path $env:RUNNER_TEMP 'public-asr-transfer-x64'
+          if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}
   arm64:
     if: always() && github.event.repository.visibility == 'public'
     needs: x64
@@ -80,10 +94,25 @@ jobs:
             'probe.cpp' = '6beae90795e9c4c51c00fd12a74503418c69cca9206866a577a280abd476a704'
             'recognizer_abi.cpp' = 'bee4a89724373e5e34857aeed9e863388410b9d645ed589ec89277273c3dd268'
             'recognizer_abi.h' = 'b2f3830bc73e042615d5c9c0e5a16a2cb7cd6f6816a54527ed1021058c14d251'
-            'stage-and-test.ps1' = '3aedb86343e2ad0b21159c44a1ab072a3d36b4ecf8ca84b4b5d9036934801ffe'
+            'stage-and-test.ps1' = '952843c32146b5bff4302bae5620762f2b28ce36e2c9e46c46ddb73269ef2dc9'
           }
           foreach($n in $pins.Keys) {
             $actual=(Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant()
             if($actual -ne $pins[$n]) {throw "Exact generic source mismatch: $n observed $actual"}
           }
           & ./stage-and-test.ps1
+      - name: Temporary exact public-only native DLL transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-asr-core-arm64
+          path: ${{ runner.temp }}/public-asr-transfer-arm64
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 6
+      - name: Remove exact temporary transfer directory
+        if: always()
+        shell: pwsh
+        run: |
+          $p=Join-Path $env:RUNNER_TEMP 'public-asr-transfer-arm64'
+          if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}
+

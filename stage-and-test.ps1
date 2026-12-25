@@ -135,6 +135,35 @@ try {
  [IO.File]::WriteAllText((Join-Path $test 'not-granted.txt'),'public synthetic test only')
  & $candidate
  if($LASTEXITCODE -ne 0){throw "Public contained offline ASR returned $LASTEXITCODE"}
+
+ # Separate owner approval is required before the transfer branch can run.
+ # Only these fresh public files, not the model or generic PCM/development
+ # directory, are copied. Eligibility remains a standard public runner.
+ $transfer=Join-Path $env:RUNNER_TEMP "public-asr-transfer-$arch"
+ if(Test-Path -LiteralPath $transfer){throw 'Unexpected existing transfer directory'}
+ New-Item -ItemType Directory -Path $transfer|Out-Null
+ Copy-Item -LiteralPath $dllDest -Destination (Join-Path $transfer 'public-asr-core.dll')
+ Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $transfer 'LICENSE.whisper')
+ $ggmlLicense=Join-Path $source 'ggml/LICENSE'
+ if(Test-Path -LiteralPath $ggmlLicense -PathType Leaf){Copy-Item -LiteralPath $ggmlLicense -Destination (Join-Path $transfer 'LICENSE.ggml')}
+ foreach($n in 'CMakeLists.txt','recognizer_abi.cpp','recognizer_abi.h','probe.cpp','stage-and-test.ps1'){
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot $n) -Destination (Join-Path $transfer $n)
+ }
+ $files=@();$total=[int64]0
+ foreach($f in Get-ChildItem -LiteralPath $transfer -File){
+  $total+=$f.Length
+  $files+=@{name=$f.Name;bytes=$f.Length;sha256=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+ }
+ if($files.Count -lt 7 -or $files.Count -gt 8 -or $total -gt 16MB){throw 'Public native ASR transfer bounded scope exceeded'}
+ $manifest=[ordered]@{
+  format=1;architecture=$arch;workflowCommit=$env:GITHUB_SHA;upstreamCommit=$ref;upstreamTree=$tree;
+  modelCommit=$modelRef;modelSha256='a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002';
+  modelBytes=147964211;abi=1;audioContext=512;threads=4;qualifyingChildExit=0;files=$files
+ }
+ [IO.File]::WriteAllText((Join-Path $transfer 'PUBLIC_BUILD_MANIFEST.json'),($manifest|ConvertTo-Json -Depth 9 -Compress),[Text.UTF8Encoding]::new($false))
+ if($total+(Get-Item -LiteralPath (Join-Path $transfer 'PUBLIC_BUILD_MANIFEST.json')).Length -gt 16MB){throw 'Public transfer final total exceeds bound'}
+ Write-Host "PUBLIC_TRANSFER bytes=$total files=$($files.Count) manifest=$((Get-FileHash -LiteralPath (Join-Path $transfer 'PUBLIC_BUILD_MANIFEST.json') -Algorithm SHA256).Hash.ToLowerInvariant())"
+
 }finally{
  if(Test-Path -LiteralPath $base){Remove-Item -LiteralPath $base -Recurse -Force}
 }
