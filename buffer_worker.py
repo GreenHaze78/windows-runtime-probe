@@ -185,7 +185,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                 try:
                     seq = create('OgaCreateSequences','OgaDestroySequences')
                     template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
-                    messages = json.dumps([{'role':'user','content':prompt}]).encode('utf-8')
+                    messages = json.dumps([{'role':'system','content':'You are a careful assistant. Check calculations, logic and facts before responding. Follow the requested answer format. If uncertain, state uncertainty rather than guessing.'},{'role':'user','content':prompt}]).encode('utf-8')
                     token_start=time.perf_counter()
                     formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
                     check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
@@ -194,7 +194,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                     if not (0 < n <= 512):
                         raise RuntimeError('unexpected input token count')
                     parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
-                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+16)))
+                    check(b('OgaGeneratorParamsSetSearchNumber',P,P,C.c_char_p,C.c_double)(parms,b'max_length',float(n+64)))
                     check(b('OgaGeneratorParamsSetSearchBool',P,P,C.c_char_p,C.c_bool)(parms,b'do_sample',False))
                     gen = create('OgaCreateGenerator','OgaDestroyGenerator',(P,model),(P,parms))
                     start = time.perf_counter()
@@ -204,7 +204,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                     count_fn = b('OgaGenerator_GetSequenceCount',SZ,P,SZ)
                     get_data = b('OgaGenerator_GetSequenceData',TOKEN_PTR,P,SZ)
                     first = None
-                    for _ in range(16):
+                    for _ in range(64):
                         if done(gen):
                             break
                         check(next_token(gen))
@@ -212,7 +212,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                             first = time.perf_counter() - start
                     elapsed = time.perf_counter()-start
                     total = count_fn(gen,0)
-                    if not (n < total <= n+16):
+                    if not (n < total <= n+64):
                         raise RuntimeError('unexpected generated token count')
                     data = get_data(gen,0)
                     if not data:
@@ -231,7 +231,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                         'tokens':total-n,'input_tokens':n,'load_seconds':model_load,'tokenize_seconds':tokenize_seconds,
                         'tokens_per_second_including_prefill':(total-n)/elapsed,
                         'first_token_seconds':first,'generation_seconds':elapsed,
-                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':(total-n)==16,'case_index':case_index}),flush=True)
+                        'peak_working_set':cnt.peakws,'peak_committed_bytes':cnt.peakpagefile,'current_committed_bytes':cnt.pagefile,'finished':bool(done(gen)),'token_cap_reached':(total-n)==64,'case_index':case_index}),flush=True)
                 finally:
                     # Each case has a fresh independent sequence, parameters
                     # and generator. Do not reuse context or KV between cases.
