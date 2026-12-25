@@ -176,12 +176,16 @@ try {
     }
     & $exe -I -B (Join-Path $py 'inspect_pe.py') $stage $arch (Join-Path $env:WINDIR 'System32')
     if($LASTEXITCODE -ne 0){throw 'PE import inventory failed'}
-    $base='https://huggingface.co/microsoft/Phi-4-mini-instruct-onnx/resolve/9b9010e414c555d094141b5bb8da092ebe8f79fa/cpu_and_mobile/cpu-int4-rtn-block-32-acc-level-4/'
-    $pins=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'model-hashes.json') -Raw | ConvertFrom-Json -AsHashtable
-    foreach($name in $pins.Keys) {
-        if($name -notmatch '^[a-z0-9_.]+$'){throw 'Unexpected model name'}
+    # The only additional public artifacts authorized for this test.
+    $base='https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/'
+    $pins=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'voice-hashes.json') -Raw | ConvertFrom-Json -AsHashtable
+    $sizes=@{'kokoro-v1.0.onnx'=325505369; 'voices-v1.0.bin'=28214398}
+    if ($pins.Count -ne $sizes.Count) {throw 'Unexpected voice authorization inventory'}
+    foreach ($name in $sizes.Keys) {
+        if (!$pins.ContainsKey($name)) {throw 'Missing exact authorized public asset'}
         $path=Join-Path $model $name
         Fetch ($base+$name) $path
+        if ((Get-Item -LiteralPath $path).Length -ne $sizes[$name]) {throw 'Public voice artifact size mismatch'}
         Verify-Hash $path $pins[$name]
     }
     # Four exact signed-package build-time libraries are not runtime images.
@@ -214,7 +218,7 @@ try {
     Move-Item -LiteralPath $dbg -Destination (Join-Path $stage '_remote_debugging.pyd.quarantined')
     # All public dependencies verified before creating the temporary profile.
     Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
-    foreach($name in 'contained_probe.py','buffer_worker.py','model-hashes.json','split_public_model.py'){
+    foreach($name in 'contained_probe.py','public_voice_demo.py','voice-hashes.json'){
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $code $name)
     }
     $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024

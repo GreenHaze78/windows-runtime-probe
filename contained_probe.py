@@ -5,8 +5,7 @@ Only one temporary app-specific profile and temporary test directory grants.
 import ctypes as C
 import hashlib, errno, msvcrt, threading, json, os, socket, subprocess, sys, time, uuid
 from pathlib import Path
-PUBLIC_PROMPTS=['Explain, in three clear sentences, why a DNS resolver may return an old IP address after a record changes and what TTL controls.', 'Explain, in three clear sentences, why a DNS resolver may return an old IP address after a record changes and what TTL controls.', 'Python: a = [1, 2]; b = a; b.append(3); print(a). Give the exact printed output and briefly explain why.', 'Python: a = [1, 2]; b = a; b.append(3); print(a). Give the exact printed output and briefly explain why.', 'A workshop has four groups of 13 students. Six students leave and the remainder are split equally into two rooms. How many are in each room? Show a short calculation.', 'A workshop has four groups of 13 students. Six students leave and the remainder are split equally into two rooms. How many are in each room? Show a short calculation.', 'Use the following dated synthetic records, not outside facts.\nMonday 09:00: The Aster relay badge was amber. The north room contained three crates and the west room contained five.\nMonday 11:00: The workshop guide listed a twelve-minute safety briefing. The east cabinet contained blank forms.\nMonday 14:00: The delivery clerk counted seven sealed envelopes, then placed a blue label on the envelope box.\nTuesday 08:00: The maintenance log recorded normal power, a working fan, and no scheduled changes to the old badge.\nTuesday 10:00: The public notice listed two approved routes through the lobby. The spare keys remained in the cabinet.\nTuesday 13:00: The training schedule moved the networking session from the afternoon to the morning for Wednesday.\nWednesday 09:00: The inventory team counted four red markers, six pencils and three notebooks on the north table.\nWednesday 12:00: A technician replaced a worn cable on the Beryl relay. This task did not change any badge.\nWednesday 16:00: A committee reviewed the public schedule and confirmed the Thursday room booking.\nWednesday 12:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 13:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 14:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 15:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 16:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 17:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nThursday 08:00: The Aster relay badge was still amber at the start of the morning. The east door was open.\nThursday 11:00: The technician changed the Aster relay badge to teal and recorded that it overrides all earlier entries.\nThursday 14:00: The Beryl relay badge was blue. A training poster described a violet sample marker, unrelated to Aster.\nFriday 09:00: The room schedule was updated again, with no further Aster relay badge changes.\nFriday 12:00: The inventory supervisor confirmed that the most recent explicit record for a badge should be used when older records conflict.\nWhat is the latest recorded Aster relay badge color, which entry establishes it, and why should the older amber entry not be used?', 'Use the following dated synthetic records, not outside facts.\nMonday 09:00: The Aster relay badge was amber. The north room contained three crates and the west room contained five.\nMonday 11:00: The workshop guide listed a twelve-minute safety briefing. The east cabinet contained blank forms.\nMonday 14:00: The delivery clerk counted seven sealed envelopes, then placed a blue label on the envelope box.\nTuesday 08:00: The maintenance log recorded normal power, a working fan, and no scheduled changes to the old badge.\nTuesday 10:00: The public notice listed two approved routes through the lobby. The spare keys remained in the cabinet.\nTuesday 13:00: The training schedule moved the networking session from the afternoon to the morning for Wednesday.\nWednesday 09:00: The inventory team counted four red markers, six pencils and three notebooks on the north table.\nWednesday 12:00: A technician replaced a worn cable on the Beryl relay. This task did not change any badge.\nWednesday 16:00: A committee reviewed the public schedule and confirmed the Thursday room booking.\nWednesday 12:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 13:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 14:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 15:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 16:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nWednesday 17:30: The documentation desk filed a separate sample card; no relay badge change was recorded for this entry.\nThursday 08:00: The Aster relay badge was still amber at the start of the morning. The east door was open.\nThursday 11:00: The technician changed the Aster relay badge to teal and recorded that it overrides all earlier entries.\nThursday 14:00: The Beryl relay badge was blue. A training poster described a violet sample marker, unrelated to Aster.\nFriday 09:00: The room schedule was updated again, with no further Aster relay badge changes.\nFriday 12:00: The inventory supervisor confirmed that the most recent explicit record for a badge should be used when older records conflict.\nWhat is the latest recorded Aster relay badge color, which entry establishes it, and why should the older amber entry not be used?']
-PUBLIC_CASES=['dns-48', 'dns-128', 'python-alias-48', 'python-alias-128', 'workshop-48', 'workshop-128', 'long-context-48', 'long-context-128']
+
 
 from contextlib import ExitStack
 sys.path.insert(0,str(Path(__file__).absolute().parent))
@@ -201,7 +200,7 @@ def verify_runtime_receipt(k,root,receipt,loaded):
     root=Path(root)
     if set(receipt)!=exact_inventory(root):raise RuntimeError('Unexpected full runtime receipt')
     close=bind(k,'CloseHandle',B,P)
-    mandatory={'pythonw.exe','python314.dll','vcruntime140.dll','onnxruntime.dll','onnxruntime-genai.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll'}
+    mandatory={'pythonw.exe','python314.dll','vcruntime140.dll','onnxruntime.dll','msvcp140.dll'}
     loaded_count=0
     for relative,(expected,digest) in receipt.items():
         path=root/relative
@@ -278,7 +277,7 @@ def child(entries,secret,ip,appdata,root,nonce):
     else:raise RuntimeError('Network capability restriction failed')
     child_output('PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC '+json.dumps(path_witness(k,root)))
     verify_runtime_receipt(k,root,receipt,False)
-    from buffer_worker import main
+    from public_voice_demo import main
     sections={}
     try:
         for name,handle,length,digest in entries:
@@ -289,10 +288,10 @@ def child(entries,secret,ip,appdata,root,nonce):
                 arr=(C.c_ubyte*min(1024*1024,length-off)).from_address(sections[name].address+off)
                 hsh.update(memoryview(arr).cast('B'))
             if hsh.hexdigest()!=digest:raise RuntimeError('Child public section hash mismatch')
-        if set(sections)!=set(('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')):raise RuntimeError('Missing sections')
+        if set(sections)!=set(('kokoro-v1.0.onnx','voices-v1.0.bin')):raise RuntimeError('Missing sections')
         child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
         child_output('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED')
-        main(Path(root),'arm64',PUBLIC_PROMPTS,sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
+        main(Path(root),'arm64',sections,lambda v:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
     finally:
         for section in reversed(list(sections.values())):section.close()
     child_output('PUBLIC_READ_ONLY_MAPPINGS_CLOSED')
@@ -330,20 +329,10 @@ def parent(root):
             subprocess.run([str(icacls),str(path),'/grant',grant,'/Q'],check=True,capture_output=True,timeout=10)
         # Parent retains read-only file handles and section objects through
         # confirmed child exit. Child never receives model directory access.
-        pins=json.loads((code/'model-hashes.json').read_text())
-        from split_public_model import main as split_model
-        derived=split_model(root/'model')
-        if set(derived)!={'public-split.onnx','public-part-00.bin','public-part-01.bin'}:raise RuntimeError('Unexpected split set')
-        pins.update({name:row[1] for name,row in derived.items()})
-        # Remove only the disposable staged publisher originals after verified
-        # lossless transformation, so the worker cannot depend on a >4GiB file.
-        for name in ('model.onnx','model.onnx.data'):
-            (root/'model'/name).unlink()
-            del pins[name]
-        if set(p.name for p in (root/'model').iterdir())!=set(pins) or any(p.stat().st_size>=2**32 for p in (root/'model').iterdir()):
-            raise RuntimeError('Unexpected split-only public storage inventory')
-        print('PUBLIC_SPLIT_ONLY_DIRECTORY_ALL_FILES_UNDER_4GIB',flush=True)
-        names=('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')
+        pins=json.loads((code/'voice-hashes.json').read_text())
+        names=('kokoro-v1.0.onnx','voices-v1.0.bin')
+        if set(pins)!=set(names) or set(p.name for p in (root/'model').iterdir())!=set(names):
+            raise RuntimeError('Unexpected exact public voice file inventory')
         confirm_dirs,canonical_file=parent_directory_lease(k,root,(app,root/'runtime',root/'model',code),stack)
         current=bind(k,'GetCurrentProcess',P)()
         entries=[];file_custody=[]
@@ -368,7 +357,7 @@ def parent(root):
             if canonical(k,h)!=canonical_file(path) or handle_hash(k,h,byte_count(row))!=pins[name]:raise RuntimeError('Unexpected public model metadata')
             file_custody.append((h,canonical_file(path),row))
         for path in sorted(code.iterdir()):
-            if path.name not in {'contained_probe.py','buffer_worker.py','model-hashes.json','split_public_model.py','inspect_pe.py','vc_stage.py'}:raise RuntimeError('unexpected public code file')
+            if path.name not in {'contained_probe.py','public_voice_demo.py','voice-hashes.json','inspect_pe.py','vc_stage.py'}:raise RuntimeError('unexpected public code file')
             h=direct_file(k,path);stack.callback(close,h);row=file_id(k,h)
             if canonical(k,h)!=canonical_file(path):raise RuntimeError('Unexpected source file path')
             file_custody.append((h,canonical_file(path),row))
@@ -436,7 +425,7 @@ def parent(root):
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=err;si.attributes=C.cast(attrs,P)
         nonce=uuid.uuid4().hex
-        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',json.dumps(entries,separators=(',',':')),str(root/'model'/'public-part-00.bin'),ip,appdata,str(root),nonce]))
+        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',json.dumps(entries,separators=(',',':')),str(root/'model'/'kokoro-v1.0.onnx'),ip,appdata,str(root),nonce]))
         # The previous actual child showed a duplicated Packages/<profile>/AC
         # suffix. Derive the single local-data base from the documented API
         # path instead of inheriting any caller environment variables.
@@ -494,21 +483,20 @@ def parent(root):
           witnesses=[line for line in lines if line.startswith(prefix)]
           if len(witnesses)!=1:raise RuntimeError('Exact child witness missing: '+prefix)
           print(witnesses[0],flush=True)
-      for marker in ('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED','PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND','PUBLIC_MEMORY_CONFIG_MODEL_CREATED','GENAI_SHUTDOWN_OK','PUBLIC_READ_ONLY_MAPPINGS_CLOSED'):
-          if lines.count(marker)!=1:raise RuntimeError('Missing inference witness: '+marker)
-      print('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED',flush=True)
-      print('PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND',flush=True)
-      if lines.count('PUBLIC_LOADED_PATHS_MATCH')!=len(PUBLIC_PROMPTS)+1:raise RuntimeError('Incomplete loaded path witness')
+      for marker in ('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED','PUBLIC_VOICE_SESSION_CLEAN_SHUTDOWN','PUBLIC_READ_ONLY_MAPPINGS_CLOSED'):
+          if lines.count(marker)!=1:raise RuntimeError('Missing voice witness: '+marker)
+          print(marker,flush=True)
+      for prefix in ('PUBLIC_VOICE_RESOURCE_FLOOR ','PUBLIC_VOICE_GRAPH_INSPECTED ','PUBLIC_VOICE_PACK_INSPECTED ','PUBLIC_VOICE_CPU_SESSION_READY ','PUBLIC_VOICE_REPEAT '):
+          selected=[line for line in lines if line.startswith(prefix)]
+          if len(selected)!=1:raise RuntimeError('Missing public voice witness: '+prefix)
+          print(selected[0],flush=True)
       id_lines=[line for line in lines if line.startswith('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES ')]
-      if len(id_lines)!=len(PUBLIC_PROMPTS)+2:raise RuntimeError('Missing exact runtime identity witnesses')
+      if len(id_lines)!=6:raise RuntimeError('Missing exact voice runtime identity witnesses')
       for line in id_lines:print(line,flush=True)
-      responses=[json.loads(line) for line in lines if line.startswith('{') and '"answer"' in line]
-      if len(responses)!=len(PUBLIC_PROMPTS) or any(r['case_index']!=i or r['prompt']!=PUBLIC_PROMPTS[i] or not r['finished'] or r['budget']!=(48 if i%2==0 else 128) for i,r in enumerate(responses)):
-          raise RuntimeError('Bounded independent response suite incomplete')
-      for i,r in enumerate(responses):
-          print('PUBLIC_CASE_RESULT '+json.dumps({'case':PUBLIC_CASES[i],**r}),flush=True)
-      print('PUBLIC_EXPRESSION_PROBE '+json.dumps({'completed_cases':len(responses),'token_caps_reached':sum(r['token_cap_reached'] for r in responses),'unexpected_finish':sum(r['unexpected_finish'] for r in responses),'mode_order':'official-next-token-paired-budget'}),flush=True)
-      if any(r['unexpected_finish'] or r['session_terminated'] or not (r['eos_step_observed'] or r['token_cap_reached']) for r in responses):raise RuntimeError('Unexpected actual model completion witness')
+      responses=[json.loads(line.split('PUBLIC_VOICE_CASE ',1)[1]) for line in lines if line.startswith('PUBLIC_VOICE_CASE ')]
+      if len(responses)!=3 or any(x['case']!=i for i,x in enumerate(responses)):
+          raise RuntimeError('Public voice case count mismatch')
+      for response in responses:print('PUBLIC_VOICE_CASE '+json.dumps(response),flush=True)
       result=json.loads(lines[-1])
       for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer','profile_environment_matches'):
           if result.get(field) is not True:raise RuntimeError('Missing witness: '+field)
