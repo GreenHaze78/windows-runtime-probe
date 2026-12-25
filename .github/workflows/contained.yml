@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 generic reasoning prompt comparison
+name: Public x64 Phi-4 verified final-answer reasoning holdout
 on:
   push:
-    branches: [public-phi4-reasoning-prompt-x64]
+    branches: [public-phi4-reasoning-final-format-x64]
 permissions:
   contents: read
 concurrency:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Test the same public cases with generic reasoning instruction and longer bounded answers
+      - name: Test generic brief verification plus final answer on prespecified and new holdout cases
         shell: pwsh
         env:
           PROBE_ARCH: x64
