@@ -219,8 +219,12 @@ try {
     }
     $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
     if($free -lt 8GB){throw 'Resource floor not met before confined inference'}
-    & $exe -I -B (Join-Path $code 'contained_probe.py') $stage
-    if($LASTEXITCODE -ne 0){throw 'Contained public inference failed'}
+    & $exe -I -B (Join-Path $code 'contained_probe.py') $stage learn
+    if($LASTEXITCODE -ne 0){throw 'Initial contained public inference failed'}
+    Write-Host 'PUBLIC_FIRST_PARENT_EXITED'
+    & $exe -I -B (Join-Path $code 'contained_probe.py') $stage recall
+    if($LASTEXITCODE -ne 0){throw 'Fresh parent public recall failed'}
+    Write-Host 'PUBLIC_SECOND_PARENT_EXITED'
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }

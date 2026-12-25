@@ -1,7 +1,7 @@
-name: Public ARM64 exact six GiB process memory cap qualification
+name: Public ARM64 persistent state across native confined worker restarts
 on:
   push:
-    branches: [public-arm64-contained-six-gib-cap]
+    branches: [public-arm64-contained-memory-restart]
 permissions:
   contents: read
 concurrency:
