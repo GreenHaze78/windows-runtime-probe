@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ProgressPreference = 'SilentlyContinue'
 $arch = $env:PROBE_ARCH
+if ($arch -ne 'x64') { throw 'This distinct buffer API qualification is x64 only' }
 if ($arch -notin 'x64','arm64') { throw "Unknown architecture" }
 if (($env:RUNNER_ARCH -ne $arch.ToUpperInvariant()) -or ($env:RUNNER_OS -ne 'Windows')) { throw "Runner architecture mismatch" }
 $sys = Get-CimInstance Win32_OperatingSystem
@@ -107,6 +108,8 @@ try {
         $v=$packages[$id]
         $pkg=Join-Path $stage "$id.$v.nupkg"
         Fetch "https://api.nuget.org/v3-flatcontainer/$id/$v/$id.$v.nupkg" $pkg
+        $expected = if ($id -eq 'microsoft.ml.onnxruntime') {'a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db'} else {'4f6bec1befdbe93c177b6c10592c0d5c531657addb4854f28ba14cf0057d38c8'}
+        Verify-Hash $pkg $expected
         & dotnet nuget verify $pkg --all
         if($LASTEXITCODE -ne 0){throw 'NuGet signature verification failed'}
         Write-Host "Package hash: $((Get-FileHash -LiteralPath $pkg -Algorithm SHA256).Hash)"
@@ -142,12 +145,21 @@ try {
     if ($arch -eq 'arm64' -and @($plan.required) -contains 'vcruntime140_1.dll') {
         throw 'ARM64 active image imports quarantined hybrid companion; stop for native dependency qualification'
     }
-    Write-Host "VC deployment plan: $($plan.mode); version=$($plan.version)"
+    if ($plan.mode -ne 'licensed_redist_plan' -or $plan.version -ne '14.52.37025') {throw 'Exact qualified application-local redist required'}
+    $vcPins=@{
+      'msvcp140.dll'='59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685'
+      'msvcp140_1.dll'='1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9'
+      'msvcp140_atomic_wait.dll'='8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd'
+    }
+    if (@($plan.files).Count -ne $vcPins.Count) {throw 'Unexpected VC file count'}
+    Write-Host "VC deployment plan: $($plan.mode); version=$($plan.version)" 
     foreach ($src in $plan.files) {
         $name=[IO.Path]::GetFileName($src)
         Verify-PE $src
         Verify-Publisher $src 'Microsoft Corporation'
-        $dest=Join-Path $py $name
+        if (!$vcPins.ContainsKey($name)) {throw 'Unexpected VC file'}
+        Verify-Hash $src $vcPins[$name]
+        $dest=Join-Path $bin $name
         if (Test-Path -LiteralPath $dest) {throw 'Unexpected VC file collision'}
         Copy-Item -LiteralPath $src -Destination $dest
         Verify-Hash $dest ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash)
@@ -200,7 +212,7 @@ try {
         $scopedEgressVerified = $true
         Write-Host 'Direct process outbound block is effective; same-executable TCP witness was denied after successful baseline. Whole-host offline isolation is NOT established.'
     } catch {
-        Write-Warning ('Process-specific offline restriction unverified: '+$_.Exception.Message)
+        throw ('Process-specific outbound restriction required for this probe: '+$_.Exception.Message)
     }
     $prompt1='Name the color of a clear daytime sky. Answer with one word.'
     $prompt2='What is 7 plus 5? Answer with a number.'
@@ -214,6 +226,8 @@ try {
         & $exe -I -B (Join-Path $py 'supervise.py') $stage $arch $prompt $out $cap
         $code=$LASTEXITCODE
         if($code -ne 0){throw "Inference/exit failed ($code)"}
+        $lines=Get-Content -LiteralPath $out
+        if (@($lines | Where-Object {$_ -eq 'PUBLIC_MEMORY_CONFIG_MODEL_CREATED'}).Count -ne 1 -or @($lines | Where-Object {$_ -eq 'PUBLIC_READ_ONLY_MAPPINGS_CLOSED'}).Count -ne 1 -or @($lines | Where-Object {$_ -eq 'PUBLIC_LOADED_PATHS_MATCH'}).Count -ne 2) {throw 'Memory-only mapping or exact loaded paths not demonstrated'}
         $index++
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_results.py') -Destination (Join-Path $py 'qualify_results.py')

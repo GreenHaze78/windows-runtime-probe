@@ -1,0 +1,23 @@
+name: Public Windows CPU memory buffer API qualification
+on:
+  push:
+    branches: [public-buffer-api-qualification]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  buffer-api:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Qualify public memory-backed model API and exact runtime paths
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: ./stage-and-test.ps1
