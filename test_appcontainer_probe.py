@@ -19,6 +19,8 @@ class ProbeTests(unittest.TestCase):
         self.assertIn('delete(profile)',s)
         self.assertIn('0x0002000e',s)
         self.assertIn('IsProcessInJob',s)
+        self.assertIn("app/'pythonw.exe'",s)
+        self.assertIn('WriteFile',inspect.getsource(p.child_output))
     def test_environment_is_exact_and_sorted(self):
         # Path syntax on Linux fixture is POSIX; Windows runner uses native Path.
         result=p.profile_environment('SYSTEM','/sandbox/AC')

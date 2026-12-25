@@ -37,10 +37,13 @@ try {
    $at=[BitConverter]::ToInt32($bytes,60)
    if ($at -lt 64 -or $at -gt $bytes.Length-26 -or [BitConverter]::ToUInt32($bytes,$at) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$at+4) -ne 0x8664) {throw 'Non-x64 native image'}
  }
- foreach($n in 'python.exe','python314.dll'){
+ foreach($n in 'python.exe','pythonw.exe','python314.dll'){
    $s=Get-AuthenticodeSignature -LiteralPath (Join-Path $app $n)
    if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Python Software Foundation') {throw 'Untrusted Python publisher'}
  }
+ $gui=[IO.File]::ReadAllBytes((Join-Path $app 'pythonw.exe'))
+ $pe=[BitConverter]::ToInt32($gui,60)
+ if ([BitConverter]::ToUInt16($gui,$pe+24+68) -ne 2) {throw 'Expected GUI subsystem'}
  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'appcontainer_probe.py') -Destination (Join-Path $app 'appcontainer_probe.py')
  & (Join-Path $app 'python.exe') -I -B (Join-Path $app 'appcontainer_probe.py') $root
  if ($LASTEXITCODE -ne 0) {throw "Public AppContainer test failed: $LASTEXITCODE"}

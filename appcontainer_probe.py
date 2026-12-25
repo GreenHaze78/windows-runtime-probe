@@ -69,6 +69,17 @@ def profile_environment(system_root, appdata, seed=None):
     # Only documented profile-specific paths, not the caller's environment.
     env={'SystemRoot':system_root,'WINDIR':system_root,'LOCALAPPDATA':seed if seed is not None else str(root),'TEMP':temp,'TMP':temp}
     return '\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+def child_output(value):
+    # GUI-subsystem Python has no console by design. Use only the already
+    # inherited standard output handle, writing a bounded public marker.
+    k,_,_=api()
+    h=bind(k,'GetStdHandle',P,D)(0xfffffff5)
+    if h in (None,INVALID):raise RuntimeError('Inherited output handle unavailable')
+    b=(value+'\n').encode('utf-8')
+    if not 1<=len(b)<=8192:raise RuntimeError('Output witness outside bound')
+    data=C.create_string_buffer(b);written=D()
+    require(bind(k,'WriteFile',B,P,P,D,C.POINTER(D),P)(h,data,len(b),C.byref(written),None),'Write bounded witness')
+    if written.value!=len(b):raise RuntimeError('Incomplete output witness')
 def child(section,secret,ip,appdata):
     k,a,_=api();current=bind(k,'GetCurrentProcess',P)()
     observations=token_info(a,k,current)
@@ -77,7 +88,7 @@ def child(section,secret,ip,appdata):
     mismatches={k:{'actual':os.environ.get(k,''),'expected':v} for k,v in declared.items() if norm(os.environ.get(k,''))!=norm(v)}
     if mismatches:
         # Only these deliberately constructed public runner paths, never the general environment.
-        print('PUBLIC_PROFILE_PATH_DIAGNOSTIC '+json.dumps(mismatches),flush=True)
+        child_output('PUBLIC_PROFILE_PATH_DIAGNOSTIC '+json.dumps(mismatches))
         raise RuntimeError('Profile environment path mismatch')
     observations['profile_environment_matches']=True
     mapv=bind(k,'MapViewOfFile',P,P,D,D,D,S);unmap=bind(k,'UnmapViewOfFile',B,P);close=bind(k,'CloseHandle',B,P)
@@ -100,10 +111,11 @@ def child(section,secret,ip,appdata):
     except PermissionError as e:
         if getattr(e,'winerror',None) not in (5,10013):raise
     else:raise RuntimeError('Network capability restriction failed')
-    print(json.dumps(observations|{'section_read':True,'section_write_denied':True,'non_granted_file_denied':True,'direct_tcp_denied':True,'clean_mapping_close':True}),flush=True)
+    child_output(json.dumps(observations|{'section_read':True,'section_write_denied':True,'non_granted_file_denied':True,'direct_tcp_denied':True,'clean_mapping_close':True}))
 def parent(root):
-    k,a,u=api();root=Path(root).resolve(strict=True);app=root/'app';exe=app/'python.exe';script=app/'appcontainer_probe.py'
-    if not exe.is_file() or not script.is_file():raise RuntimeError('Pinned interpreter and probe required')
+    k,a,u=api();root=Path(root).resolve(strict=True);app=root/'app';exe=app/'pythonw.exe';script=app/'appcontainer_probe.py'
+    if not exe.is_file() or not script.is_file():raise RuntimeError('Pinned GUI-subsystem interpreter and probe required')
+    print('PUBLIC_GUI_SUBSYSTEM_WORKER_SELECTED',flush=True)
     secret=root/'not-granted.txt';secret.write_bytes(b'public synthetic non-granted file')
     if secret.read_bytes()!=b'public synthetic non-granted file':raise RuntimeError('Synthetic parent baseline read failed')
     ip=socket.getaddrinfo('github.com',443,socket.AF_INET,socket.SOCK_STREAM)[0][4][0]
@@ -208,6 +220,12 @@ def parent(root):
       if delete(profile)!=0:raise RuntimeError('Temporary profile cleanup failed')
     print('PUBLIC_TEMPORARY_PROFILE_CLEANED',flush=True)
 if __name__=='__main__':
-    if len(sys.argv)==6 and sys.argv[1]=='--child':child(int(sys.argv[2]),sys.argv[3],sys.argv[4],sys.argv[5])
+    if len(sys.argv)==6 and sys.argv[1]=='--child':
+        try:child(int(sys.argv[2]),sys.argv[3],sys.argv[4],sys.argv[5])
+        except BaseException as exc:
+            # The probe uses no private model or user data. Do not log paths
+            # or arbitrary exception text; only class and numeric Win32 code.
+            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None)}))
+            raise SystemExit(1)
     elif len(sys.argv)==2:parent(sys.argv[1])
     else:raise SystemExit('Usage: appcontainer_probe.py <temporary public stage>')
