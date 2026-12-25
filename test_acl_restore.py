@@ -1,7 +1,9 @@
 """Public disposable owner-scope ACL qualification. No system policy changes."""
 import ctypes as C
-import json,os,sys,subprocess,tempfile,uuid
+import json,os,sys,subprocess,tempfile,uuid,hashlib
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).absolute().parent))
+from sealed_tree import TreeLease,WindowsAPI
 P=C.c_void_p;W=C.c_wchar_p;D=C.c_uint32;B=C.c_int32
 def bind(lib,n,ret,*args):
     f=getattr(lib,n);f.restype=ret;f.argtypes=args;return f
@@ -59,51 +61,58 @@ def main():
         for name in ('code','python','runtime','model','state'):
             p=root/name;p.mkdir();(p/'sub').mkdir();(p/'a.txt').write_bytes(b'public fixture');(p/'sub/b.txt').write_bytes(b'public fixture')
             if name in ('code','python','runtime'):granted.append(p)
-        all_paths=[parent,root,*sorted(root.rglob('*'))]
-        before={p:snapshot(p) for p in all_paths}
-        raw_before={p:raw_descriptor(p) for p in all_paths}
-        name='PublicAclQualification.'+uuid.uuid4().hex;sid=P()
-        create=bind(u,'CreateAppContainerProfile',C.c_int32,W,W,W,P,D,C.POINTER(P))
-        delete=bind(u,'DeleteAppContainerProfile',C.c_int32,W)
-        hr=create(name,'Public temporary ACL qualification','No capabilities',None,0,C.byref(sid))
-        if hr or not sid:raise RuntimeError(f'Create profile {hr:#x}')
-        completed=False
-        try:
-            out=W();check(bind(a,'ConvertSidToStringSidW',B,P,C.POINTER(W))(sid,C.byref(out)),'SID conversion')
-            try:sid_text=out.value
-            finally:localfree(C.cast(out,P))
-            if any(sid_text in d for d in before.values()):raise RuntimeError('SID already present in original DACL')
-            attempted=[]
+        pins={p.relative_to(root).as_posix():[p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest()] for p in root.rglob('*') if p.is_file()}
+        with TreeLease(WindowsAPI(),str(root),pins) as source:
+            all_paths=[parent,root,*sorted(root.rglob('*'))]
+            def canonical(p):
+                return source.api.join(source.base,p.relative_to(root).parts) if p.is_relative_to(root) else str(p)
+            before={p:snapshot(canonical(p)) for p in all_paths}
+            raw_before={p:raw_descriptor(canonical(p)) for p in all_paths}
+            name='PublicAclQualification.'+uuid.uuid4().hex;sid=P()
+            create=bind(u,'CreateAppContainerProfile',C.c_int32,W,W,W,P,D,C.POINTER(P))
+            delete=bind(u,'DeleteAppContainerProfile',C.c_int32,W)
+            hr=create(name,'Public temporary ACL qualification','No capabilities',None,0,C.byref(sid))
+            if hr or not sid:raise RuntimeError(f'Create profile {hr:#x}')
+            completed=False
             try:
-                # Individual non-inheritable grants. Avoid propagation to any
-                # other object: every direct path is explicitly inventoried.
-                wanted=[root,*[p for p in all_paths if any(p==g or p.is_relative_to(g) for g in granted[1:])]]
-                for p in wanted:
-                    attempted.append(p)
-                    direct_grant(p,raw_before[p],sid)
-                active={p:snapshot(p) for p in all_paths}
-                inside=lambda p:any(p==g or p.is_relative_to(g) for g in granted[1:]) or p==root
-                for p in all_paths:
-                    if inside(p):
-                        if sid_text not in active[p] or active[p]==before[p]:raise RuntimeError('Scoped grant absent')
-                    elif active[p]!=before[p]:
-                        print('PUBLIC_UNRELATED_DACL_CHANGED '+str(p.relative_to(parent)),flush=True)
-                        raise RuntimeError('Unrelated DACL changed')
-                print('PUBLIC_MINIMAL_ACL_SCOPE '+json.dumps({'granted_directories':len(granted),'ungranted_unchanged':sum(not inside(p) for p in all_paths),'total_dacls':len(all_paths)}),flush=True)
-                completed=True
+                out=W();check(bind(a,'ConvertSidToStringSidW',B,P,C.POINTER(W))(sid,C.byref(out)),'SID conversion')
+                try:sid_text=out.value
+                finally:localfree(C.cast(out,P))
+                if any(sid_text in d for d in before.values()):raise RuntimeError('SID already present in original DACL')
+                attempted=[]
+                try:
+                    # Individual non-inheritable grants. Avoid propagation to any
+                    # other object: every direct path is explicitly inventoried.
+                    wanted=[root,*[p for p in all_paths if any(p==g or p.is_relative_to(g) for g in granted[1:])]]
+                    for p in wanted:
+                        attempted.append(p)
+                        direct_grant(canonical(p),raw_before[p],sid)
+                        source.confirm()
+                    active={p:snapshot(p) for p in all_paths}
+                    inside=lambda p:any(p==g or p.is_relative_to(g) for g in granted[1:]) or p==root
+                    for p in all_paths:
+                        if inside(p):
+                            if sid_text not in active[p] or active[p]==before[p]:raise RuntimeError('Scoped grant absent')
+                        elif active[p]!=before[p]:
+                            print('PUBLIC_UNRELATED_DACL_CHANGED '+str(p.relative_to(parent)),flush=True)
+                            raise RuntimeError('Unrelated DACL changed')
+                    print('PUBLIC_MINIMAL_ACL_SCOPE '+json.dumps({'granted_directories':len(granted),'ungranted_unchanged':sum(not inside(p) for p in all_paths),'total_dacls':len(all_paths)}),flush=True)
+                    completed=True
+                finally:
+                    failures=[]
+                    for p in reversed(attempted):
+                        try:restore(canonical(p),raw_before[p])
+                        except Exception as exc:failures.append(type(exc).__name__)
+                    after={p:snapshot(p) for p in all_paths}
+                    source.confirm()
+                    if failures or after!=before or any(sid_text in d for d in after.values()):
+                        print('PUBLIC_DACL_RESTORE_DIFF '+json.dumps([str(p.relative_to(parent)) for p in all_paths if after[p]!=before[p]]),flush=True)
+                        raise RuntimeError('Exact original DACL restoration not confirmed')
+                    print('PUBLIC_ALL_ORIGINAL_DACLS_RESTORED '+json.dumps({'exact_original_dacls':len(after)}),flush=True)
             finally:
-                failures=[]
-                for p in reversed(attempted):
-                    try:restore(p,raw_before[p])
-                    except Exception as exc:failures.append(type(exc).__name__)
-                after={p:snapshot(p) for p in all_paths}
-                if failures or after!=before or any(sid_text in d for d in after.values()):
-                    print('PUBLIC_DACL_RESTORE_DIFF '+json.dumps([str(p.relative_to(parent)) for p in all_paths if after[p]!=before[p]]),flush=True)
-                    raise RuntimeError('Exact original DACL restoration not confirmed')
-                print('PUBLIC_ALL_ORIGINAL_DACLS_RESTORED '+json.dumps({'exact_original_dacls':len(after)}),flush=True)
-        finally:
-            bind(a,'FreeSid',P,P)(sid)
-            if delete(name)!=0:raise RuntimeError('Temporary AppContainer removal failed')
-        if not completed:raise RuntimeError('No successful scoped grant witness')
-        print('PUBLIC_ACL_PROFILE_CLEANUP_CONFIRMED',flush=True)
+                bind(a,'FreeSid',P,P)(sid)
+                if delete(name)!=0:raise RuntimeError('Temporary AppContainer removal failed')
+            if not completed:raise RuntimeError('No successful scoped grant witness')
+            source.confirm()
+            print('PUBLIC_ACL_PROFILE_CLEANUP_CONFIRMED_WITH_SOURCE_CUSTODY',flush=True)
 if __name__=='__main__':main()
