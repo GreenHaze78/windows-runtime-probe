@@ -1,0 +1,304 @@
+name: Public original eSpeak 1.52.0 qualification
+on:
+  push:
+    branches: [public-espeak-152-qualification]
+    paths: ['.github/workflows/public-espeak-152.yml']
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - name: Stage pinned public source, build, and qualify
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: x64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $ProgressPreference = 'SilentlyContinue'
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          function Run-Native([string]$File, [string[]]$Arguments) {
+            & $File @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "Native exit $LASTEXITCODE from $File" }
+          }
+          $arch = $env:EXPECTED_ARCH
+          $expectedRunner = if ($arch -eq 'x64') {'X64'} else {'ARM64'}
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne $expectedRunner -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $expectedRunner) { throw 'Wrong native runner' }
+          $os = Get-CimInstance Win32_OperatingSystem
+          $disk = Get-PSDrive -Name ([IO.Path]::GetPathRoot($env:RUNNER_TEMP).Substring(0,1))
+          Write-Host "HOST arch=$arch memoryKiB=$($os.TotalVisibleMemorySize) freeMemoryKiB=$($os.FreePhysicalMemory) freeDisk=$($disk.Free)"
+          if ($disk.Free -lt 4GB -or $os.FreePhysicalMemory -lt (2GB/1KB)) { throw 'Insufficient resources' }
+          $root = Join-Path $env:RUNNER_TEMP ('public-espeak-'+[guid]::NewGuid().ToString('N'))
+          $src = Join-Path $root 'src'
+          $build = Join-Path $root 'build'
+          $group = 'PublicSpeechBuild-'+[guid]::NewGuid().ToString('N')
+          $commit = '4870adfa25b1a32b4361592f1be8a40337c58d6c'
+          $tree = '45e4d63726666fbde7616168e8872762470c46d1'
+          $git = (Get-Command git.exe -CommandType Application).Source
+          $cmake = (Get-Command cmake.exe -CommandType Application).Source
+          function Assert-Hash([string]$File,[string]$Hash) {
+            if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Hash) { throw "Hash mismatch: $File" }
+          }
+          function Block-Program([string]$File) {
+            if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { throw "Missing restricted program $File" }
+            $rule = New-NetFirewallRule -DisplayName ($group+'-'+[guid]::NewGuid().ToString('N')) -Group $group -Direction Outbound -Action Block -Program $File -Profile Any -Enabled True
+            $active = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule.Name
+            $f = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $active
+            if ($active.Enabled.ToString() -ne 'True' -or $active.Action.ToString() -ne 'Block' -or $f.Program -ne $File) { throw 'Process network rule not effective' }
+          }
+          function Machine([string]$Path) {
+            $stream=[IO.File]::OpenRead($Path)
+            try {
+              $b=[IO.BinaryReader]::new($stream)
+              if($b.ReadUInt16() -ne 0x5a4d){throw 'Missing MZ'}
+              $stream.Position=60;$offset=$b.ReadUInt32()
+              if($offset -gt $stream.Length-24){throw 'PE extent'}
+              $stream.Position=$offset;if($b.ReadUInt32() -ne 0x4550){throw 'Missing PE'}
+              $m=$b.ReadUInt16()
+              $want=if($arch -eq 'x64'){0x8664}else{0xaa64}
+              if($m -ne $want){throw ('Wrong native machine 0x{0:x}' -f $m)}
+              $stream.Position=$offset+24+70
+              $flags=$b.ReadUInt16()
+              if(($flags -band 0x4140) -ne 0x4140){throw 'Missing ASLR, NX or CFG'}
+              Write-Host ("PE machine=0x{0:x} dllflags=0x{1:x} size={2} sha256={3} file={4}" -f $m,$flags,$stream.Length,(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant(),[IO.Path]::GetFileName($Path))
+            } finally {$stream.Dispose()}
+          }
+          function Phonemes([string]$Exe,[string]$Text) {
+            $p=[Diagnostics.ProcessStartInfo]::new()
+            $p.FileName=$Exe;$p.UseShellExecute=$false;$p.RedirectStandardOutput=$true;$p.RedirectStandardError=$true
+            $p.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
+            $p.WorkingDirectory=$build
+            foreach($a in @('-q','--ipa=3','-v','en-us',$Text)){$p.ArgumentList.Add($a)}
+            $p.Environment['ESPEAK_DATA_PATH']=$build
+            $child=[Diagnostics.Process]::Start($p)
+            try {
+              $out=$child.StandardOutput.ReadToEndAsync();$err=$child.StandardError.ReadToEndAsync()
+              if(-not $child.WaitForExit(20000)){$child.Kill($true);$child.WaitForExit();throw 'Phoneme timeout'}
+              if($child.ExitCode -ne 0){throw "Phoneme exit $($child.ExitCode): $($err.GetAwaiter().GetResult())"}
+              $s=$out.GetAwaiter().GetResult().Trim()
+              if(-not $s -or $s.Length -gt 2000){throw 'Bad phoneme result'}
+              return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))
+            }finally{$child.Dispose()}
+          }
+          try {
+            New-Item -ItemType Directory -Path $root,$src,$build | Out-Null
+            $env:GIT_CONFIG_NOSYSTEM='1';$env:GIT_TERMINAL_PROMPT='0'
+            Run-Native $git @('-C',$src,'init','-q')
+            Run-Native $git @('-C',$src,'-c','core.hooksPath=NUL','-c','protocol.file.allow=never','fetch','--depth=1','--no-tags','https://github.com/espeak-ng/espeak-ng.git',$commit)
+            Run-Native $git @('-C',$src,'-c','core.hooksPath=NUL','-c','core.autocrlf=false','-c','core.symlinks=false','checkout','--detach','FETCH_HEAD')
+            $actual=(& $git -C $src rev-parse HEAD).Trim();if($LASTEXITCODE -ne 0 -or $actual -ne $commit){throw 'Commit mismatch'}
+            $actualTree=(& $git -C $src rev-parse 'HEAD^{tree}').Trim();if($LASTEXITCODE -ne 0 -or $actualTree -ne $tree){throw 'Tree mismatch'}
+            $links=@(& $git -C $src ls-tree -r HEAD | Where-Object {$_ -match '^(120000|160000) '})
+            if($LASTEXITCODE -ne 0 -or $links.Count -ne 1 -or $links[0] -notmatch '^120000 blob aef4ce539b7a20c99eecca7d95fb1e4761839583\s+src/include/espeak/speak_lib\.h$'){throw 'Unexpected symlink or submodule'}
+            Assert-Hash (Join-Path $src 'COPYING') '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903'
+            $deps=Join-Path $src 'cmake/deps.cmake'
+            Assert-Hash $deps '4423d516710eacc4f9d8d1fe8090d6ddc6874452362af4374e2ff3f51a35dea5'
+            # On Windows checkout represents the one pinned repository symlink as text.
+            $compat=Join-Path $src 'src/include/espeak/speak_lib.h'
+            if([IO.File]::ReadAllText($compat) -ne '../espeak-ng/speak_lib.h'){throw 'Unexpected compatibility link'}
+            $header=Join-Path $src 'src/include/espeak-ng/speak_lib.h'
+            Assert-Hash $header '3218ca1573c58f0191830425ca2ebc823f63895de5967b0d1dced987830bfdce'
+            Copy-Item -LiteralPath $header -Destination $compat -Force
+            # Build-only replacement of upstream optional dependency discovery.
+            # Original source would unconditionally FetchContent Sonic.
+            [IO.File]::WriteAllText($deps,"set(HAVE_LIBSONIC OFF)`nset(HAVE_LIBPCAUDIO OFF)`nset(HAVE_MBROLA OFF)`nset(HAVE_PTHREAD OFF)`n",[Text.UTF8Encoding]::new($false))
+            Write-Host "SOURCE commit=$actual tree=$actualTree GPL license verified; build-only deps hash=$((Get-FileHash $deps -Algorithm SHA256).Hash)"
+            # Standard public runners, preinstalled compiler, no package managers or fetch operations.
+            $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            if(-not(Test-Path $vswhere)){throw 'No preinstalled MSVC'}
+            $vs=(& $vswhere -latest -products '*' -property installationPath | Select-Object -Last 1)
+            if($LASTEXITCODE -ne 0 -or -not $vs){throw 'No VS installation'}
+            $tools=Join-Path $vs 'VC/Tools/MSVC'
+            $dumpbin=Get-ChildItem -LiteralPath $tools -Filter dumpbin.exe -Recurse -File | Where-Object {$_.FullName -match "Host(?:arm64|x64)[\\/]$arch[\\/]dumpbin.exe$"} | Select-Object -First 1
+            if(-not $dumpbin){throw 'No preinstalled target inspection tool'}
+            $msbuild=Get-ChildItem -LiteralPath (Join-Path $vs 'MSBuild/Current/Bin') -Filter MSBuild.exe -Recurse -File
+            if(-not $msbuild){throw 'No preinstalled MSBuild'}
+            if(@(Get-NetFirewallProfile | Where-Object {$_.Enabled -ne $true}).Count -ne 0){throw 'Firewall not enabled'}
+            $programs=@($git,$cmake,(Get-Command curl.exe).Source,(Get-Command cmd.exe).Source,(Get-Process -Id $PID).Path)+@($msbuild.FullName)+@(Get-ChildItem $tools -Recurse -File -Include cl.exe,link.exe,lib.exe,mspdbsrv.exe,dumpbin.exe | Select-Object -ExpandProperty FullName)
+            foreach($f in ($programs | Sort-Object -Unique)){Block-Program $f}
+            # Fence compiled CLI paths before any public phoneme exercise or dictionary generation.
+            # The file is produced by the already restricted compiler; create the rule once it exists.
+            $target=if($arch -eq 'x64'){'x64'}else{'ARM64'}
+            Run-Native $cmake @('-S',$src,'-B',$build,'-G','Visual Studio 17 2022','-A',$target,'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON','-DCMAKE_C_FLAGS=/GS /guard:cf','-DCMAKE_CXX_FLAGS=/GS /guard:cf','-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
+            Run-Native $cmake @('--build',$build,'--config','Release','--target','espeak-ng-bin','--parallel','2')
+            $exe=@(Get-ChildItem $build -Recurse -Filter espeak-ng.exe -File)
+            $dll=@(Get-ChildItem $build -Recurse -Filter espeak-ng.dll -File)
+            if($exe.Count -ne 1 -or $dll.Count -ne 1){throw "Unexpected output counts exe=$($exe.Count),dll=$($dll.Count)"}
+            Machine $exe[0].FullName;Machine $dll[0].FullName
+            Block-Program $exe[0].FullName
+            $depsOutput=& $dumpbin.FullName /dependents $dll[0].FullName
+            if($LASTEXITCODE -ne 0){throw 'dumpbin failed'}
+            $depsOutput|Write-Host
+            if(($depsOutput -join "`n") -match '(?i)(libpcaudio|sonic|mbrola|msys|libgcc|libstdc\+\+)'){throw 'Unexpected optional/native dependency'}
+            Run-Native $dumpbin.FullName @('/headers','/loadconfig',$dll[0].FullName)
+            # Build exact original dictionaries from the pinned source under program rules.
+            Run-Native $cmake @('--build',$build,'--config','Release','--target','data','--parallel','2')
+            $data=Join-Path $build 'espeak-ng-data'
+            foreach($n in @('en_dict','phondata','phonindex','phontab','intonations')) {
+              $f=Join-Path $data $n;if(-not(Test-Path -LiteralPath $f)){throw "Missing generated $n"}
+              Write-Host "DATA $n $((Get-FileHash -LiteralPath $f).Hash.ToLowerInvariant())"
+            }
+            $texts=@('Hello world.','The quick brown fox jumps over the lazy dog.','I will record a new record.','The network address is ten dot zero dot zero dot one.','A qubit and a hexadecimal number.','Unfamiliar words: zentharix, blenfrost, quorvex.')
+            for($i=0;$i -lt $texts.Count;$i++){
+              $a=Phonemes $exe[0].FullName $texts[$i];$b=Phonemes $exe[0].FullName $texts[$i]
+              if($a -ne $b){throw 'Phoneme repeatability mismatch'}
+              Write-Host "PHONEMES $i $a"
+            }
+            Write-Host "PASS_PUBLIC_ORIGINAL_ESPEAK $arch no_audio_dependencies repeatable_phonemes"
+          } finally {
+            Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
+            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+          }
+  arm64:
+    needs: x64
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - name: Stage pinned public source, build, and qualify
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: arm64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $ProgressPreference = 'SilentlyContinue'
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          function Run-Native([string]$File, [string[]]$Arguments) {
+            & $File @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "Native exit $LASTEXITCODE from $File" }
+          }
+          $arch = $env:EXPECTED_ARCH
+          $expectedRunner = if ($arch -eq 'x64') {'X64'} else {'ARM64'}
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne $expectedRunner -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $expectedRunner) { throw 'Wrong native runner' }
+          $os = Get-CimInstance Win32_OperatingSystem
+          $disk = Get-PSDrive -Name ([IO.Path]::GetPathRoot($env:RUNNER_TEMP).Substring(0,1))
+          Write-Host "HOST arch=$arch memoryKiB=$($os.TotalVisibleMemorySize) freeMemoryKiB=$($os.FreePhysicalMemory) freeDisk=$($disk.Free)"
+          if ($disk.Free -lt 4GB -or $os.FreePhysicalMemory -lt (2GB/1KB)) { throw 'Insufficient resources' }
+          $root = Join-Path $env:RUNNER_TEMP ('public-espeak-'+[guid]::NewGuid().ToString('N'))
+          $src = Join-Path $root 'src'
+          $build = Join-Path $root 'build'
+          $group = 'PublicSpeechBuild-'+[guid]::NewGuid().ToString('N')
+          $commit = '4870adfa25b1a32b4361592f1be8a40337c58d6c'
+          $tree = '45e4d63726666fbde7616168e8872762470c46d1'
+          $git = (Get-Command git.exe -CommandType Application).Source
+          $cmake = (Get-Command cmake.exe -CommandType Application).Source
+          function Assert-Hash([string]$File,[string]$Hash) {
+            if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Hash) { throw "Hash mismatch: $File" }
+          }
+          function Block-Program([string]$File) {
+            if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { throw "Missing restricted program $File" }
+            $rule = New-NetFirewallRule -DisplayName ($group+'-'+[guid]::NewGuid().ToString('N')) -Group $group -Direction Outbound -Action Block -Program $File -Profile Any -Enabled True
+            $active = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule.Name
+            $f = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $active
+            if ($active.Enabled.ToString() -ne 'True' -or $active.Action.ToString() -ne 'Block' -or $f.Program -ne $File) { throw 'Process network rule not effective' }
+          }
+          function Machine([string]$Path) {
+            $stream=[IO.File]::OpenRead($Path)
+            try {
+              $b=[IO.BinaryReader]::new($stream)
+              if($b.ReadUInt16() -ne 0x5a4d){throw 'Missing MZ'}
+              $stream.Position=60;$offset=$b.ReadUInt32()
+              if($offset -gt $stream.Length-24){throw 'PE extent'}
+              $stream.Position=$offset;if($b.ReadUInt32() -ne 0x4550){throw 'Missing PE'}
+              $m=$b.ReadUInt16()
+              $want=if($arch -eq 'x64'){0x8664}else{0xaa64}
+              if($m -ne $want){throw ('Wrong native machine 0x{0:x}' -f $m)}
+              $stream.Position=$offset+24+70
+              $flags=$b.ReadUInt16()
+              if(($flags -band 0x4140) -ne 0x4140){throw 'Missing ASLR, NX or CFG'}
+              Write-Host ("PE machine=0x{0:x} dllflags=0x{1:x} size={2} sha256={3} file={4}" -f $m,$flags,$stream.Length,(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant(),[IO.Path]::GetFileName($Path))
+            } finally {$stream.Dispose()}
+          }
+          function Phonemes([string]$Exe,[string]$Text) {
+            $p=[Diagnostics.ProcessStartInfo]::new()
+            $p.FileName=$Exe;$p.UseShellExecute=$false;$p.RedirectStandardOutput=$true;$p.RedirectStandardError=$true
+            $p.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
+            $p.WorkingDirectory=$build
+            foreach($a in @('-q','--ipa=3','-v','en-us',$Text)){$p.ArgumentList.Add($a)}
+            $p.Environment['ESPEAK_DATA_PATH']=$build
+            $child=[Diagnostics.Process]::Start($p)
+            try {
+              $out=$child.StandardOutput.ReadToEndAsync();$err=$child.StandardError.ReadToEndAsync()
+              if(-not $child.WaitForExit(20000)){$child.Kill($true);$child.WaitForExit();throw 'Phoneme timeout'}
+              if($child.ExitCode -ne 0){throw "Phoneme exit $($child.ExitCode): $($err.GetAwaiter().GetResult())"}
+              $s=$out.GetAwaiter().GetResult().Trim()
+              if(-not $s -or $s.Length -gt 2000){throw 'Bad phoneme result'}
+              return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))
+            }finally{$child.Dispose()}
+          }
+          try {
+            New-Item -ItemType Directory -Path $root,$src,$build | Out-Null
+            $env:GIT_CONFIG_NOSYSTEM='1';$env:GIT_TERMINAL_PROMPT='0'
+            Run-Native $git @('-C',$src,'init','-q')
+            Run-Native $git @('-C',$src,'-c','core.hooksPath=NUL','-c','protocol.file.allow=never','fetch','--depth=1','--no-tags','https://github.com/espeak-ng/espeak-ng.git',$commit)
+            Run-Native $git @('-C',$src,'-c','core.hooksPath=NUL','-c','core.autocrlf=false','-c','core.symlinks=false','checkout','--detach','FETCH_HEAD')
+            $actual=(& $git -C $src rev-parse HEAD).Trim();if($LASTEXITCODE -ne 0 -or $actual -ne $commit){throw 'Commit mismatch'}
+            $actualTree=(& $git -C $src rev-parse 'HEAD^{tree}').Trim();if($LASTEXITCODE -ne 0 -or $actualTree -ne $tree){throw 'Tree mismatch'}
+            $links=@(& $git -C $src ls-tree -r HEAD | Where-Object {$_ -match '^(120000|160000) '})
+            if($LASTEXITCODE -ne 0 -or $links.Count -ne 1 -or $links[0] -notmatch '^120000 blob aef4ce539b7a20c99eecca7d95fb1e4761839583\s+src/include/espeak/speak_lib\.h$'){throw 'Unexpected symlink or submodule'}
+            Assert-Hash (Join-Path $src 'COPYING') '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903'
+            $deps=Join-Path $src 'cmake/deps.cmake'
+            Assert-Hash $deps '4423d516710eacc4f9d8d1fe8090d6ddc6874452362af4374e2ff3f51a35dea5'
+            # On Windows checkout represents the one pinned repository symlink as text.
+            $compat=Join-Path $src 'src/include/espeak/speak_lib.h'
+            if([IO.File]::ReadAllText($compat) -ne '../espeak-ng/speak_lib.h'){throw 'Unexpected compatibility link'}
+            $header=Join-Path $src 'src/include/espeak-ng/speak_lib.h'
+            Assert-Hash $header '3218ca1573c58f0191830425ca2ebc823f63895de5967b0d1dced987830bfdce'
+            Copy-Item -LiteralPath $header -Destination $compat -Force
+            # Build-only replacement of upstream optional dependency discovery.
+            # Original source would unconditionally FetchContent Sonic.
+            [IO.File]::WriteAllText($deps,"set(HAVE_LIBSONIC OFF)`nset(HAVE_LIBPCAUDIO OFF)`nset(HAVE_MBROLA OFF)`nset(HAVE_PTHREAD OFF)`n",[Text.UTF8Encoding]::new($false))
+            Write-Host "SOURCE commit=$actual tree=$actualTree GPL license verified; build-only deps hash=$((Get-FileHash $deps -Algorithm SHA256).Hash)"
+            # Standard public runners, preinstalled compiler, no package managers or fetch operations.
+            $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            if(-not(Test-Path $vswhere)){throw 'No preinstalled MSVC'}
+            $vs=(& $vswhere -latest -products '*' -property installationPath | Select-Object -Last 1)
+            if($LASTEXITCODE -ne 0 -or -not $vs){throw 'No VS installation'}
+            $tools=Join-Path $vs 'VC/Tools/MSVC'
+            $dumpbin=Get-ChildItem -LiteralPath $tools -Filter dumpbin.exe -Recurse -File | Where-Object {$_.FullName -match "Host(?:arm64|x64)[\\/]$arch[\\/]dumpbin.exe$"} | Select-Object -First 1
+            if(-not $dumpbin){throw 'No preinstalled target inspection tool'}
+            $msbuild=Get-ChildItem -LiteralPath (Join-Path $vs 'MSBuild/Current/Bin') -Filter MSBuild.exe -Recurse -File
+            if(-not $msbuild){throw 'No preinstalled MSBuild'}
+            if(@(Get-NetFirewallProfile | Where-Object {$_.Enabled -ne $true}).Count -ne 0){throw 'Firewall not enabled'}
+            $programs=@($git,$cmake,(Get-Command curl.exe).Source,(Get-Command cmd.exe).Source,(Get-Process -Id $PID).Path)+@($msbuild.FullName)+@(Get-ChildItem $tools -Recurse -File -Include cl.exe,link.exe,lib.exe,mspdbsrv.exe,dumpbin.exe | Select-Object -ExpandProperty FullName)
+            foreach($f in ($programs | Sort-Object -Unique)){Block-Program $f}
+            # Fence compiled CLI paths before any public phoneme exercise or dictionary generation.
+            # The file is produced by the already restricted compiler; create the rule once it exists.
+            $target=if($arch -eq 'x64'){'x64'}else{'ARM64'}
+            Run-Native $cmake @('-S',$src,'-B',$build,'-G','Visual Studio 17 2022','-A',$target,'-DBUILD_SHARED_LIBS=ON','-DBUILD_TESTING=OFF','-DUSE_LIBSONIC=OFF','-DUSE_LIBPCAUDIO=OFF','-DUSE_MBROLA=OFF','-DUSE_ASYNC=OFF','-DESPEAK_BUILD_MANPAGES=OFF','-DFETCHCONTENT_FULLY_DISCONNECTED=ON','-DFETCHCONTENT_UPDATES_DISCONNECTED=ON','-DCMAKE_C_FLAGS=/GS /guard:cf','-DCMAKE_CXX_FLAGS=/GS /guard:cf','-DCMAKE_EXE_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT','-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf /DYNAMICBASE /NXCOMPAT')
+            Run-Native $cmake @('--build',$build,'--config','Release','--target','espeak-ng-bin','--parallel','2')
+            $exe=@(Get-ChildItem $build -Recurse -Filter espeak-ng.exe -File)
+            $dll=@(Get-ChildItem $build -Recurse -Filter espeak-ng.dll -File)
+            if($exe.Count -ne 1 -or $dll.Count -ne 1){throw "Unexpected output counts exe=$($exe.Count),dll=$($dll.Count)"}
+            Machine $exe[0].FullName;Machine $dll[0].FullName
+            Block-Program $exe[0].FullName
+            $depsOutput=& $dumpbin.FullName /dependents $dll[0].FullName
+            if($LASTEXITCODE -ne 0){throw 'dumpbin failed'}
+            $depsOutput|Write-Host
+            if(($depsOutput -join "`n") -match '(?i)(libpcaudio|sonic|mbrola|msys|libgcc|libstdc\+\+)'){throw 'Unexpected optional/native dependency'}
+            Run-Native $dumpbin.FullName @('/headers','/loadconfig',$dll[0].FullName)
+            # Build exact original dictionaries from the pinned source under program rules.
+            Run-Native $cmake @('--build',$build,'--config','Release','--target','data','--parallel','2')
+            $data=Join-Path $build 'espeak-ng-data'
+            foreach($n in @('en_dict','phondata','phonindex','phontab','intonations')) {
+              $f=Join-Path $data $n;if(-not(Test-Path -LiteralPath $f)){throw "Missing generated $n"}
+              Write-Host "DATA $n $((Get-FileHash -LiteralPath $f).Hash.ToLowerInvariant())"
+            }
+            $texts=@('Hello world.','The quick brown fox jumps over the lazy dog.','I will record a new record.','The network address is ten dot zero dot zero dot one.','A qubit and a hexadecimal number.','Unfamiliar words: zentharix, blenfrost, quorvex.')
+            for($i=0;$i -lt $texts.Count;$i++){
+              $a=Phonemes $exe[0].FullName $texts[$i];$b=Phonemes $exe[0].FullName $texts[$i]
+              if($a -ne $b){throw 'Phoneme repeatability mismatch'}
+              Write-Host "PHONEMES $i $a"
+            }
+            Write-Host "PASS_PUBLIC_ORIGINAL_ESPEAK $arch no_audio_dependencies repeatable_phonemes"
+          } finally {
+            Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
+            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+          }
