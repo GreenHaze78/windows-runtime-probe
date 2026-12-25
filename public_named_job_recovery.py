@@ -19,7 +19,7 @@ def own_sd():
         finally:free(C.cast(out,P))
     finally:close(tok)
     sd=P();n=D()
-    require(bind(A,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),C.POINTER(D))('D:P(A;;GA;;;SY)(A;;GA;;;'+text+')',1,C.byref(sd),C.byref(n)),'protected owner Job DACL')
+    require(bind(A,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),C.POINTER(D))('D:P(A;;0x1f001f;;;SY)(A;;0x1f001f;;;'+text+')',1,C.byref(sd),C.byref(n)),'protected owner Job DACL')
     return sd
 def dacl_view(sd):
     text=W();n=D()
@@ -63,7 +63,7 @@ def main():
         sa=SA(C.sizeof(SA),sd,False)
         try:
             job=OuterJob(name,C.byref(sa))
-            if job_dacl(job.job)!=dacl_view(sd):raise RuntimeError('Protected Job DACL mismatch')
+            if job_dacl(job.job)!=dacl_view(sd):raise RuntimeError('Protected Job DACL exact object-mask mismatch')
         finally:bind(K,'LocalFree',P,P)(sd)
         env={k:os.environ[k] for k in ('SystemRoot','WINDIR','TEMP','TMP') if k in os.environ}
         try:
@@ -87,7 +87,7 @@ def main():
         q=queue.Queue()
         threading.Thread(target=lambda:q.put(g.stdout.readline()),daemon=True).start()
         line=q.get(timeout=20)
-        if not line.startswith('PUBLIC_GUARDIAN_READY '):raise RuntimeError('Guardian failed: '+g.stderr.read()[:300])
+        if not line.startswith('PUBLIC_GUARDIAN_READY '):raise RuntimeError('Guardian failed: '+g.stderr.read()[:3000])
         ids=json.loads(line.split(' ',1)[1])
         active=query_named(name)
         if active['absent'] or active['active']!=2 or not active['kill_on_close']:raise RuntimeError('Live recovery not refused')
@@ -103,7 +103,7 @@ def main():
         wait=bind(K,'WaitForSingleObject',D,P,D)
         if not all(wait(h,10000)==0 for h in witnesses):raise RuntimeError('Kernel did not reap all held descendant witnesses')
         result=subprocess.run([sys.executable,'-I','-B',str(Path(__file__).absolute()),'--recover-check',name],capture_output=True,text=True,timeout=15)
-        if result.returncode or 'PUBLIC_RESTART_JOB ' not in result.stdout:raise RuntimeError('Independent new-process recovery witness failed: '+result.stderr[:300])
+        if result.returncode or 'PUBLIC_RESTART_JOB ' not in result.stdout:raise RuntimeError('Independent new-process recovery witness failed: '+result.stderr[:3000])
         final=json.loads(result.stdout.split('PUBLIC_RESTART_JOB ',1)[1].splitlines()[0])
         print('PUBLIC_GLOBAL_JOB_SUPERVISOR_CRASH '+json.dumps({'live_recovery_refused':True,'exact_descendant_witnesses':len(witnesses),'guardian_exit':9,'both_signaled':True,'fresh_recovery_process':final,'protected_job_dacl':True}),flush=True)
     finally:
