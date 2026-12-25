@@ -25,15 +25,19 @@ def require(ok,label):
 
 class OuterJob:
     """One supervisor-owned process tree; no escape/breakaway, no shell."""
-    def __init__(self):
+    def __init__(self,name=None,security=None):
         k=self.k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
         self.close_handle=bind(k,'CloseHandle',B,P)
         self.query=bind(k,'QueryInformationJobObject',B,P,C.c_int,P,D,P)
         self.wait=bind(k,'WaitForSingleObject',D,P,D)
         self.terminate=bind(k,'TerminateJobObject',B,P,D)
         self.kill=bind(k,'TerminateProcess',B,P,D)
-        self.job=require(bind(k,'CreateJobObjectW',P,P,W)(None,None),'outer job')
-        self.pi=PI();self.assigned=False
+        C.set_last_error(0)
+        self.job=require(bind(k,'CreateJobObjectW',P,P,W)(security,name),'outer job')
+        if name and C.get_last_error()==183:
+            require(self.close_handle(self.job),'reject pre-existing job')
+            raise RuntimeError('Named job already exists; no adoption')
+        self.pi=PI();self.assigned=False;self.witnesses={}
         try:
             limits=EXT();limits.basic.flags=0x2000 # KILL_ON_JOB_CLOSE, no breakaway.
             require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(self.job,9,C.byref(limits),C.sizeof(limits)),'outer limit')
@@ -75,17 +79,52 @@ class OuterJob:
         if code.value or a.active:raise RuntimeError(f'Outer parent failed or descendant remains: {code.value}/{a.active}')
         guard()
         return {'exit':int(code.value),'total':int(a.total),'active':int(a.active)}
+    def active_ids(self):
+        # Documented JobObjectBasicProcessIdList, bound to a modest tree.
+        class Pids(C.Structure):
+            _fields_=[('assigned',D),('listed',D),('ids',S*64)]
+        a=Pids()
+        require(self.query(self.job,3,C.byref(a),C.sizeof(a),None),'outer process identity list')
+        if a.assigned!=a.listed or a.listed>64:raise RuntimeError('Outer process list incomplete')
+        ids=[int(a.ids[i]) for i in range(a.listed)]
+        if len(set(ids))!=len(ids) or any(p<=0 or p>=2**32 for p in ids):raise RuntimeError('Invalid outer process identity list')
+        return ids
+    def capture_live(self):
+        for pid in self.active_ids():
+            if pid in self.witnesses:continue
+            h=bind(self.k,'OpenProcess',P,D,B,D)(0x101000,False,pid)
+            if not h:
+                # A process may have exited after the snapshot. Do not
+                # tolerate an inaccessible process that is still in the Job.
+                if pid in self.active_ids():raise OSError(C.get_last_error(),'cannot retain descendant witness')
+                continue
+            present=B()
+            if not bind(self.k,'IsProcessInJob',B,P,P,C.POINTER(B))(h,self.job,C.byref(present)):
+                require(self.close_handle(h),'close unverified process witness');raise OSError(C.get_last_error(),'descendant membership query')
+            if not present.value:
+                require(self.close_handle(h),'close unrelated process witness')
+                if pid in self.active_ids():raise RuntimeError('Outer process membership changed')
+                continue
+            self.witnesses[pid]=h
     def close(self):
+        if not self.job:return
         # A partial launch may have left the suspended process outside the job.
         if self.pi.process and not self.assigned and self.wait(self.pi.process,0)!=0:
             require(self.kill(self.pi.process,9),'terminate unassigned outer parent')
         if self.stats().active:
+            # Acquire actual process handles BEFORE termination; verify every
+            # observed member becomes signaled before source custody release.
+            self.capture_live()
             require(self.terminate(self.job,9),'terminate remaining outer tree')
         if self.pi.process and self.wait(self.pi.process,10000)!=0:raise RuntimeError('Unconfirmed parent stop')
         for _ in range(200):
             if self.stats().active==0:break
             time.sleep(.05)
         if self.stats().active:raise RuntimeError('Outer tree still active')
+        for pid,h in tuple(self.witnesses.items()):
+            if self.wait(h,10000)!=0:raise RuntimeError('Descendant exit not independently confirmed')
+            require(self.close_handle(h),'close descendant witness')
+            del self.witnesses[pid]
         if self.pi.thread:require(self.close_handle(self.pi.thread),'close thread');self.pi.thread=None
         if self.pi.process:require(self.close_handle(self.pi.process),'close process');self.pi.process=None
         require(self.close_handle(self.job),'close outer job');self.job=None
