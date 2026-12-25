@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ProgressPreference = 'SilentlyContinue'
 $arch = $env:PROBE_ARCH
+if ($arch -ne 'x64') { throw 'This distinct buffer API qualification is x64 only' }
 if ($arch -notin 'x64','arm64') { throw "Unknown architecture" }
 if (($env:RUNNER_ARCH -ne $arch.ToUpperInvariant()) -or ($env:RUNNER_OS -ne 'Windows')) { throw "Runner architecture mismatch" }
 $sys = Get-CimInstance Win32_OperatingSystem
@@ -107,6 +108,8 @@ try {
         $v=$packages[$id]
         $pkg=Join-Path $stage "$id.$v.nupkg"
         Fetch "https://api.nuget.org/v3-flatcontainer/$id/$v/$id.$v.nupkg" $pkg
+        $expected = if ($id -eq 'microsoft.ml.onnxruntime') {'a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db'} else {'4f6bec1befdbe93c177b6c10592c0d5c531657addb4854f28ba14cf0057d38c8'}
+        Verify-Hash $pkg $expected
         & dotnet nuget verify $pkg --all
         if($LASTEXITCODE -ne 0){throw 'NuGet signature verification failed'}
         Write-Host "Package hash: $((Get-FileHash -LiteralPath $pkg -Algorithm SHA256).Hash)"
@@ -142,12 +145,21 @@ try {
     if ($arch -eq 'arm64' -and @($plan.required) -contains 'vcruntime140_1.dll') {
         throw 'ARM64 active image imports quarantined hybrid companion; stop for native dependency qualification'
     }
-    Write-Host "VC deployment plan: $($plan.mode); version=$($plan.version)"
+    if ($plan.mode -ne 'licensed_redist_plan' -or $plan.version -ne '14.52.37025') {throw 'Exact qualified application-local redist required'}
+    $vcPins=@{
+      'msvcp140.dll'='59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685'
+      'msvcp140_1.dll'='1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9'
+      'msvcp140_atomic_wait.dll'='8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd'
+    }
+    if (@($plan.files).Count -ne $vcPins.Count) {throw 'Unexpected VC file count'}
+    Write-Host "VC deployment plan: $($plan.mode); version=$($plan.version)" 
     foreach ($src in $plan.files) {
         $name=[IO.Path]::GetFileName($src)
         Verify-PE $src
         Verify-Publisher $src 'Microsoft Corporation'
-        $dest=Join-Path $py $name
+        if (!$vcPins.ContainsKey($name)) {throw 'Unexpected VC file'}
+        Verify-Hash $src $vcPins[$name]
+        $dest=Join-Path $bin $name
         if (Test-Path -LiteralPath $dest) {throw 'Unexpected VC file collision'}
         Copy-Item -LiteralPath $src -Destination $dest
         Verify-Hash $dest ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash)
@@ -172,59 +184,15 @@ try {
         Fetch ($base+$name) $path
         Verify-Hash $path $pins[$name]
     }
-    # No third-party model Python or custom ops. Only pinned model files staged.
-    # Host network is required for runner orchestration. This first baseline
-    # discloses local inference; no verified offline containment is claimed.
-    $env:ORT_DISABLE_TELEMETRY='1'
-    $env:PYTHONDONTWRITEBYTECODE='1'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'probe.py') -Destination (Join-Path $py 'probe.py')
-    # Add protection only on this disposable runner, scoped to the verified
-    # Python program. Never disable the firewall, NIC or runner control channel.
-    try {
-        $null = Get-Command New-NetFirewallRule -ErrorAction Stop
-        $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
-        if (!$profiles.Count -or @($profiles | Where-Object {$_.Enabled -ne 'True'}).Count) {throw 'Firewall profiles not all enabled'}
-        $ip = (Resolve-DnsName github.com -Type A -ErrorAction Stop | Where-Object IPAddress | Select-Object -First 1 -ExpandProperty IPAddress)
-        if (!$ip){throw 'No public baseline address'}
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'network_witness.py') -Destination (Join-Path $py 'network_witness.py')
-        $witness = Join-Path $py 'network_witness.py'
-        & $exe -I -B $witness $ip
-        if($LASTEXITCODE -ne 0){throw 'No successful baseline TCP witness'}
-        $rule = 'PublicRuntimeProbe-' + [guid]::NewGuid().ToString('N')
-        $null = New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Program $exe -Profile Any -RemoteAddress Any -Protocol Any -Enabled True
-        $effective = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule
-        $filter = $effective | Get-NetFirewallApplicationFilter
-        if($effective.Action -ne 'Block' -or $effective.Direction -ne 'Outbound' -or $effective.Enabled -ne 'True' -or $filter.Program -ne $exe){throw 'Scoped outbound rule is not effective'}
-        & $exe -I -B $witness $ip
-        if($LASTEXITCODE -ne 1){throw 'Direct TCP post-rule denial not demonstrated'}
-        $scopedEgressVerified = $true
-        Write-Host 'Direct process outbound block is effective; same-executable TCP witness was denied after successful baseline. Whole-host offline isolation is NOT established.'
-    } catch {
-        Write-Warning ('Process-specific offline restriction unverified: '+$_.Exception.Message)
+    # All public dependencies verified before creating the temporary profile.
+    Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
+    foreach($name in 'contained_probe.py','buffer_worker.py','model-hashes.json'){
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $py $name)
     }
-    $prompt1='Name the color of a clear daytime sky. Answer with one word.'
-    $prompt2='What is 7 plus 5? Answer with a number.'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'supervise.py') -Destination (Join-Path $py 'supervise.py')
-    $index=0
-    foreach($prompt in $prompt1,$prompt2,$prompt1){
-        $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
-        if($free -lt 8GB){throw "Resource floor not met before inference"}
-        $out=Join-Path $stage "probe-$index.log"
-        $cap=[int64][Math]::Min(10GB,$free-2GB)
-        & $exe -I -B (Join-Path $py 'supervise.py') $stage $arch $prompt $out $cap
-        $code=$LASTEXITCODE
-        if($code -ne 0){throw "Inference/exit failed ($code)"}
-        $index++
-    }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_results.py') -Destination (Join-Path $py 'qualify_results.py')
-    & $exe -I -B (Join-Path $py 'qualify_results.py') $stage
-    if($LASTEXITCODE -ne 0){throw 'Qualification result evidence invalid'}
-    Write-Host ('Three independent processes exited successfully. Local inference; verified scoped direct egress restriction='+$scopedEgressVerified+'; whole-host offline NOT verified.')
-
+    $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
+    if($free -lt 8GB){throw 'Resource floor not met before confined inference'}
+    & $exe -I -B (Join-Path $py 'contained_probe.py') $stage
+    if($LASTEXITCODE -ne 0){throw 'Contained public inference failed'}
 } finally {
-    if ($rule) {
-        $created = Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
-        if ($created) {Remove-NetFirewallRule -Name $rule -ErrorAction Stop}
-    }
     Remove-Item -LiteralPath $stage -Recurse -Force
 }

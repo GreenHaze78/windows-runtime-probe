@@ -36,7 +36,46 @@ def bind(lib, name, ret, *args):
     f.restype = ret
     return f
 
-def main(root, arch, prompt):
+class ReadOnlyMapping:
+    """Public model file mapping; lifetime must outlive all GenAI objects."""
+    def __init__(self, k, path, expected_size):
+        self.k=k
+        self.file=self.mapping=self.address=None
+        close=bind(k,'CloseHandle',C.c_int,P)
+        open_=bind(k,'CreateFileW',P,C.c_wchar_p,C.c_uint32,C.c_uint32,P,C.c_uint32,C.c_uint32,P)
+        size=bind(k,'GetFileSizeEx',C.c_int,P,C.POINTER(C.c_int64))
+        make=bind(k,'CreateFileMappingW',P,P,P,C.c_uint32,C.c_uint32,C.c_uint32,C.c_wchar_p)
+        view=bind(k,'MapViewOfFile',P,P,C.c_uint32,C.c_uint32,C.c_uint32,SZ)
+        try:
+            h=open_(str(path),0x80000000,1,None,3,0x08000000,None)
+            if h in (None,C.c_void_p(-1).value):
+                raise C.WinError(C.get_last_error())
+            self.file=h
+            n=C.c_int64()
+            if not size(h,C.byref(n)) or n.value!=expected_size:
+                raise RuntimeError('Unexpected pinned public model file length')
+            self.size=n.value
+            self.mapping=make(h,None,2,0,0,None)
+            if not self.mapping: raise C.WinError(C.get_last_error())
+            self.address=view(self.mapping,4,0,0,0)
+            if not self.address: raise C.WinError(C.get_last_error())
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.address:
+            if not bind(self.k,'UnmapViewOfFile',C.c_int,P)(self.address):
+                raise C.WinError(C.get_last_error())
+            self.address=None
+        for attr in ('mapping','file'):
+            h=getattr(self,attr)
+            if h:
+                if not bind(self.k,'CloseHandle',C.c_int,P)(h):
+                    raise C.WinError(C.get_last_error())
+                setattr(self,attr,None)
+
+def main(root, arch, prompt, sections, print):
     if sys.platform != 'win32' or C.sizeof(P) != 8:
         raise RuntimeError('native 64-bit Windows required')
     k = C.WinDLL('kernel32.dll', winmode=SYSTEM32, use_last_error=True)
@@ -63,6 +102,21 @@ def main(root, arch, prompt):
         flags = DLL_LOAD_DIR | DLL_SEARCH_USER_DIRS | SYSTEM32
         ort = C.WinDLL(str(native/'onnxruntime.dll'),winmode=flags)
         g = C.WinDLL(str(native/'onnxruntime-genai.dll'),winmode=flags)
+        def verify_loaded_paths():
+            find=bind(k,'GetModuleHandleW',P,C.c_wchar_p)
+            filename=bind(k,'GetModuleFileNameW',C.c_uint32,P,C.c_wchar_p,C.c_uint32)
+            expected_paths={n:native/n for n in ('onnxruntime.dll','onnxruntime-genai.dll',
+              'msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll')}
+            expected_paths.update({n:root/'python'/n for n in ('python314.dll','vcruntime140.dll')})
+            if arch=='x64': expected_paths['vcruntime140_1.dll']=root/'python'/'vcruntime140_1.dll'
+            for name,path in expected_paths.items():
+                module=find(name)
+                buf=C.create_unicode_buffer(1024)
+                if not module or not 0<filename(module,buf,len(buf))<len(buf):
+                    raise RuntimeError('Missing expected loaded module: '+name)
+                if not os.path.samefile(buf.value,path):
+                    raise RuntimeError('Unexpected loaded module location: '+name)
+            print('PUBLIC_LOADED_PATHS_MATCH',flush=True)
         b = lambda name, ret, *args: bind(g,name,ret,*args)
         error = b('OgaResultGetError',C.c_char_p,P)
         destroy_error = b('OgaDestroyResult',None,P)
@@ -97,7 +151,22 @@ def main(root, arch, prompt):
                 destroy_string(out)
         try:
             t0 = time.perf_counter()
-            model = create('OgaCreateModel','OgaDestroyModel',(C.c_char_p,str(root/'model').encode('utf-8')))
+            # The exact official public graph uses a single external data file.
+            # All assets were independently hash-checked by the staging job.
+            cfg=sections['genai_config.json'].bytes()
+            tok_cfg=sections['tokenizer_config.json'].bytes()
+            tok_json=sections['tokenizer.json'].bytes()
+            if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):
+                raise RuntimeError('Unexpected public model metadata dimensions')
+            config=create('OgaCreateConfigFromBuffer','OgaDestroyConfig',(C.c_char_p,cfg),(SZ,len(cfg)))
+            for name,api in [('model.onnx','OgaConfigAddModelData'),('model.onnx.data','OgaConfigAddExternalInitializerData')]:
+                m=sections[name]
+                check(b(api,P,P,C.c_char_p,P,SZ)(config,name.encode('ascii'),m.address,m.size))
+            check(b('OgaConfigSetTokenizerData',P,P,C.c_char_p,SZ,C.c_char_p,SZ)(
+                config,tok_cfg,len(tok_cfg),tok_json,len(tok_json)))
+            model=create('OgaCreateModelFromConfig','OgaDestroyModel',(P,config))
+            print('PUBLIC_MEMORY_CONFIG_MODEL_CREATED',flush=True)
+            verify_loaded_paths()
             model_load = time.perf_counter() - t0
             device_fn = b('OgaModelGetDeviceType',P,P,P_OUT)
             device = take_string(lambda out: device_fn(model,out))
@@ -143,6 +212,7 @@ def main(root, arch, prompt):
             answer = take_string(lambda out: decode(tok,generated,len(generated),out))
             if not answer.strip():
                 raise RuntimeError('empty decoded response')
+            verify_loaded_paths()
             cnt = Counters()
             cnt.cb = C.sizeof(cnt)
             if not bind(k,'K32GetProcessMemoryInfo',C.c_int,P,C.POINTER(Counters),C.c_ulong)(proc,C.byref(cnt),cnt.cb):
@@ -158,11 +228,4 @@ def main(root, arch, prompt):
                 destroy(obj)
             shutdown()
         print('GENAI_SHUTDOWN_OK',flush=True)
-
-if __name__ == '__main__':
-    if len(sys.argv) != 4:
-        raise SystemExit('usage: probe.py <absolute-stage-directory> <x64|arm64> <public-prompt>')
-    if sys.stdin.buffer.readline(5) != b'RUN\n':
-        raise SystemExit('Public probe must start under the reviewed supervisor gate')
-    main(Path(sys.argv[1]).resolve(strict=True),sys.argv[2],sys.argv[3])
 
