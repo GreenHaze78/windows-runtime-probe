@@ -1,0 +1,29 @@
+name: Delete exact temporary public Linux core artifact
+on:
+  push:
+    branches: [public-linux-core-transfer-cleanup]
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Revoke only the exact approved temporary public artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = GreenHaze78/windows-runtime-probe
+          api="repos/$GITHUB_REPOSITORY/actions/artifacts/17884123455"
+          run="repos/$GITHUB_REPOSITORY/actions/runs/51877255987/artifacts"
+          gh api "$api" | python -c 'import json,sys; a=json.load(sys.stdin); assert a["id"]==17884123455 and a["name"]=="public-linux-core-exact" and a["size_in_bytes"]==2143031 and a["workflow_run"]["id"]==51877255987 and a["workflow_run"]["head_sha"]=="f5ef99996569ab61ed2802df1f78318e26b6fa7d"'
+          gh api -X DELETE "$api"
+          gh api "$run" | python -c 'import json,sys; a=json.load(sys.stdin); assert a["total_count"]==0 and a["artifacts"]==[]'
+          echo PUBLIC_EXACT_ARTIFACT_DELETED_17884123455
