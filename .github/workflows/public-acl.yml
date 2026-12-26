@@ -1,7 +1,7 @@
-name: Public Windows exact profile folder deletion witness
+name: Public Windows exact protected interpreter two-phase handoff
 on:
   push:
-    branches: [public-profile-folder-proof]
+    branches: [public-two-phase-stage]
 permissions:
   contents: read
 concurrency:
@@ -16,11 +16,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Exact synthetic profile folder identity and deletion proof
+      - name: Exact public protected stage and independent second interpreter
         shell: pwsh
         run: |
-          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
-          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f8a99157f812f4d7f4d1f0c9244d6dd3224ef5fbd5bf6bfac1e0dd6985099a28') {throw 'Exact public source mismatch'}
+          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8cac7283c19761c3e6f52dcc1ee13ef9e6eb185bd26429f3bb32fdc572d450ff') {throw 'Exact public harness mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '62584a0504beb144d0fedf363e6b5ddfbd89984631fb6f259e153dc442144ff9') {throw 'Exact public source mismatch'}
           & ./stage_public_acl.ps1
   arm64:
     needs: x64
@@ -31,9 +31,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Exact synthetic profile folder identity and deletion proof on ARM64
+      - name: Exact public protected stage and independent second interpreter on ARM64
         shell: pwsh
         run: |
-          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
-          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f8a99157f812f4d7f4d1f0c9244d6dd3224ef5fbd5bf6bfac1e0dd6985099a28') {throw 'Exact public source mismatch'}
+          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8cac7283c19761c3e6f52dcc1ee13ef9e6eb185bd26429f3bb32fdc572d450ff') {throw 'Exact public harness mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '62584a0504beb144d0fedf363e6b5ddfbd89984631fb6f259e153dc442144ff9') {throw 'Exact public source mismatch'}
           & ./stage_public_acl.ps1

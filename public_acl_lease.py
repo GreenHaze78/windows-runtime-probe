@@ -158,52 +158,104 @@ class API:
   if after!=original:
    print('PUBLIC_DACL_RESTORE_DIFFERENCE',hex(original[2]),hex(after[2]),len(aces(original[3])),len(aces(after[3])),len(original[3]),len(after[3]),flush=True)
    raise RuntimeError('Exact security restoration not confirmed')
-def absent(p):
- try:os.lstat(p)
- except FileNotFoundError:return True
- return False
-def directory_stamp(api,p):
- # Read attributes only, never request WRITE_DAC for the profile parent.
- h=api.open(str(p),READ_ATTRIBUTES,7,None,3,0x200000|0x02000000,None)
- if h in (None,0,INVALID):raise OSError(C.get_last_error(),'Read direct folder identity')
+def canon(v):
+ return json.dumps(v,sort_keys=True,separators=(',',':')).encode('ascii')
+def sha(b):
+ import hashlib
+ return hashlib.sha256(b).hexdigest()
+def stage_test(mode,src,target,receipt,pin=None):
+ import hashlib
+ api=API();src=Path(src).absolute();target=Path(target).absolute();receipt=Path(receipt).absolute()
+ if src==target or receipt.is_relative_to(target):raise PermissionError('Separate public roots required')
+ if mode=='prepare' and Path(sys.executable)!=src/'python.exe':raise PermissionError('Exact original authenticated public interpreter')
+ if mode=='verify' and Path(sys.executable)!=target/'python.exe':raise PermissionError('Exact staged native public interpreter')
+ sd=P();token=H();text=P();held=[]
+ flush=bind(api.k,'FlushFileBuffers',B,H)
+ read=bind(api.k,'ReadFile',B,H,P,D,C.POINTER(D),P)
+ getdacl=bind(api.a,'GetSecurityDescriptorDacl',B,P,C.POINTER(B),C.POINTER(P),C.POINTER(B))
+ final=bind(api.k,'GetFinalPathNameByHandleW',D,H,W,D,D)
+ def direct_stamp(h,p,d):
+  observed=C.create_unicode_buffer(32768);n=final(h,observed,len(observed),0)
+  if not 0<n<len(observed):raise OSError(C.get_last_error(),'Exact public direct final path')
+  path=observed.value
+  if path.startswith(chr(92)*2+'?'+chr(92)):path=path[4:]
+  if os.path.normcase(path)!=os.path.normcase(str(p)):raise PermissionError('Public stage canonical path differs')
+  return list(api.identity(h,d))
+ def opened(p,d):
+  h=api.open(str(p),0x80000000|READ_CONTROL,(3 if d and mode=='prepare' else 1),None,3,0x200000|(0x02000000 if d else 0),None)
+  if h in (None,0,INVALID):raise OSError(C.get_last_error(),'Hold exact public stage object')
+  held.append(h);return h
+ def digest(h):
+  x=hashlib.sha256();total=0
+  while True:
+   b=C.create_string_buffer(1024*1024);n=D();ok(read(h,b,len(b),C.byref(n),None),'Public direct read')
+   if not n.value:break
+   x.update(b.raw[:n.value]);total+=n.value
+   if total>64*1024**2:raise RuntimeError('Public file limit')
+  return [total,x.hexdigest()]
  try:
-  get_final=bind(api.k,'GetFinalPathNameByHandleW',D,H,W,D,D)
-  buf=C.create_unicode_buffer(32768);n=get_final(h,buf,len(buf),0)
-  if not 0<n<len(buf):raise OSError(C.get_last_error(),'Canonical folder path')
-  observed=buf.value
-  if observed.startswith(chr(92)*2+'?'+chr(92)):observed=observed[4:]
-  if os.path.normcase(observed)!=os.path.normcase(str(p)):
-   raise PermissionError('Direct profile folder alias differs')
-  return api.identity(h,True)
- finally:ok(api.close(h),'Close transient read handle')
-def test(root):
- api=API();root=Path(root).absolute()
- if root.exists():raise PermissionError('Fresh synthetic root required')
- root.mkdir()
- sid=P();name='PublicFolderProof.'+uuid.uuid4().hex;owned=False;delete_called=False
- try:
-  hr=api.create(name,'Public folder identity probe','Generic zero capability',None,0,C.byref(sid))
-  if hr!=0 or not sid:raise OSError(hr,'Fresh synthetic profile refused')
-  owned=True;folder=api.profile_path(sid);package=folder.parent;base=package.parent
-  if folder.name.casefold()!='ac' or base.name.casefold()!='packages':raise RuntimeError('Unexpected actual profile folder shape')
-  before=tuple(directory_stamp(api,p) for p in (base,package,folder))
-  if before!=tuple(directory_stamp(api,p) for p in (base,package,folder)):raise RuntimeError('Profile folder identity changed')
-  print('PUBLIC_PROFILE_DIRECT_FOLDERS_STABLE',flush=True)
-  delete_called=True
-  hr=api.delete(name)
-  if hr!=0:raise OSError(hr,'Owned synthetic deletion outcome unknown')
-  owned=False
-  if api.free_sid(sid):raise RuntimeError('SID release unconfirmed')
-  sid=P()
-  package_absent=absent(package);folder_absent=absent(folder)
-  unchanged=directory_stamp(api,base)==before[0]
-  print('PUBLIC_DELETE_FOLDER_ABSENCE', 'package='+str(package_absent),'AC='+str(folder_absent),'parent_stable='+str(unchanged),flush=True)
-  if not (package_absent and folder_absent and unchanged):raise RuntimeError('Exact package folder absence proof not satisfied')
+  ok(api.open_token(api.current(),8,C.byref(token)),'Current user token')
+  size=D();api.token_info(token,1,None,0,C.byref(size))
+  if not 8<=size.value<=4096:raise PermissionError('Unexpected token size')
+  data=C.create_string_buffer(size.value);ok(api.token_info(token,1,data,size.value,C.byref(size)),'Current user token data')
+  owner=P.from_buffer(data).value;owner_bytes=api.sid_bytes(owner)
+  ok(api.sid_text(owner,C.byref(text)),'Current user SID text');user=C.wstring_at(text)
+  ok(api.sddl('O:'+user+'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;'+user+')',1,C.byref(sd),None),'Fresh explicit owner/protected DACL')
+  present=B();defaulted=B();acl=P();ok(getdacl(sd,C.byref(present),C.byref(acl),C.byref(defaulted)),'Expected DACL')
+  if not present.value or defaulted.value or not acl:raise PermissionError('Exact public expected DACL refused')
+  extent=struct.unpack('<H',C.string_at(acl.value+2,2))[0];expected=C.string_at(acl,extent)
+  sa=SA(C.sizeof(SA),sd,False)
+  def check_sd(h):
+   snap=api.snapshot(h)
+   if snap[0]!=owner_bytes or not snap[2]&0x1000 or aces(snap[3])!=aces(expected):raise PermissionError('Exact protected DACL differs')
+  def fresh_file(p,raw):
+   h=api.open(str(p),0x40000000|READ_CONTROL,0,C.byref(sa),1,0x200000|0x80,None)
+   if h in (None,0,INVALID):raise OSError(C.get_last_error(),'Fresh public protected file')
+   try:
+    key=direct_stamp(h,p,False);check_sd(h)
+    for pos in range(0,len(raw),1024*1024):
+     part=raw[pos:pos+1024*1024];n=D();ok(api.write_file(h,C.create_string_buffer(part,len(part)),len(part),C.byref(n),None),'Public exact write')
+     if n.value!=len(part):raise OSError('Short write')
+    ok(flush(h),'Public exact flush')
+   finally:ok(api.close(h),'Close public writer')
+   q=opened(p,False);check_sd(q)
+   if direct_stamp(q,p,False)!=key or digest(q)!=[len(raw),sha(raw)]:raise PermissionError('Exact readback differs')
+   return key
+  if mode=='prepare':
+   if target.exists() or receipt.exists():raise PermissionError('Fresh public stage and receipt required')
+   source=list(src.iterdir())
+   if not 25<=len(source)<=50 or any(not p.is_file() or p.is_symlink() or getattr(p,'is_junction',lambda:False)() for p in source):raise PermissionError('Exact flat official public runtime required')
+   if sum(p.stat().st_size for p in source)>64*1024**2:raise PermissionError('Public runtime extent')
+   ok(api.make_dir(str(target),C.byref(sa)),'New protected stage')
+   h=opened(target,True);check_sd(h);root_identity=direct_stamp(h,target,True)
+   rows={}
+   for p in sorted(source):
+    raw=p.read_bytes();dest=target/p.name;identity=fresh_file(dest,raw)
+    rows[p.name]=[identity,len(raw),sha(raw)]
+   raw=canon({'stage':str(target),'root_identity':root_identity,'owner':owner_bytes.hex(),'acl':expected.hex(),'files':rows})
+   fresh_file(receipt,raw)
+   print('PUBLIC_PREPARATION_RECEIPT_SHA256='+sha(raw),flush=True)
+   print('PUBLIC_FRESH_RUNTIME_STAGE_COPIED',len(rows),sum(x[1] for x in rows.values()),flush=True)
+  elif mode=='verify':
+   raw=receipt.read_bytes()
+   if sha(raw)!=pin or len(raw)>1024*1024:raise PermissionError('Independent public receipt pin mismatch')
+   rec=json.loads(raw)
+   if raw!=canon(rec) or rec['stage']!=str(target) or rec['owner']!=owner_bytes.hex() or aces(bytes.fromhex(rec['acl']))!=aces(expected):
+    raise PermissionError('Exact public prepared owner/stage receipt mismatch')
+   h=opened(target,True);check_sd(h)
+   if direct_stamp(h,target,True)!=rec['root_identity']:raise PermissionError('Root identity differs')
+   if set(p.name for p in target.iterdir())!=set(rec['files']):raise PermissionError('Exact stage inventory differs')
+   for name,(identity,n,d) in sorted(rec['files'].items()):
+    if Path(name).name!=name or ':' in name:raise PermissionError('Ordinary member name required')
+    path=target/name;h=opened(path,False);check_sd(h)
+    if direct_stamp(h,path,False)!=identity or digest(h)!=[n,d]:raise PermissionError('Prepared member identity or bytes differ')
+   print('PUBLIC_TARGET_INTERPRETER_EXACT_REATTACH_PASS',len(rec['files']),flush=True)
+  else:raise ValueError('Unknown public test phase')
  finally:
-  if owned and not delete_called:
-   if api.delete(name)!=0:raise RuntimeError('Original generic profile cleanup unresolved')
-  if sid:api.free_sid(sid)
- print('PUBLIC_PROFILE_EXACT_FOLDER_WITNESS_PASS',flush=True)
+  for h in reversed(held):ok(api.close(h),'Close public held object')
+  if sd and api.free(sd):raise RuntimeError('SD release failed')
+  if text and api.free(text):raise RuntimeError('SID text release failed')
+  if token:ok(api.close(token),'Close current token')
 if __name__=='__main__':
- if len(sys.argv)!=2 or sys.platform!='win32' or sys.version_info[:3]!=(3,14,11):raise SystemExit('Exact authenticated native Python and fresh generic root required')
- test(sys.argv[1])
+ if sys.platform!='win32' or sys.version_info[:3]!=(3,14,11) or len(sys.argv) not in (5,6):raise SystemExit('Exact official public native interpreter and separate phases required')
+ stage_test(*sys.argv[1:])
