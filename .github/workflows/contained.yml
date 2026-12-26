@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 paired general self-check holdout
+name: Public x64 Phi-4 generic grounded reasoning holdout
 on:
   push:
-    branches: [public-phi4-paired-self-check-x64-v2]
+    branches: [public-phi4-grounded-holdout]
 permissions:
   contents: read
 concurrency:
@@ -16,11 +16,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compare paired fresh public prompts at 24 tokens under fixed 6 GiB containment
+      - name: Compare generic public question-only and relevant reference data at 24 tokens under fixed 6 GiB containment
         shell: pwsh
         env:
           PROBE_ARCH: x64
         run: |
-          if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '54f628791b1924bc0c11cc8a1cb319fa64bd5511fe9bedb6d2121c5d1690e82b') {throw 'Exact generic worker differs'}
-          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '84deb2eaa63f4f6ae656ceec5003c27a27a8c44e52d79941663fc294313f0ad9') {throw 'Exact generic prompts differ'}
+          if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'b3da52c4ab4e23ff3cde1e6c9869c7740ce60066c1aad1d8cd53dcf7594deabf') {throw 'Exact generic worker differs'}
+          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '993066ac4b66ef9253e3b43758ff3fbf02b549f4c010e7434be681ac793d2da1') {throw 'Exact generic prompts differ'}
           & ./stage-contained.ps1
