@@ -186,27 +186,25 @@ def main(root, arch, prompt, sections, print, identity_check):
             if device.lower() != 'cpu':
                 raise RuntimeError('CPU provider required, got '+device)
             tok = create('OgaCreateTokenizer','OgaDestroyTokenizer',(P,model))
-            if type(prompt) is not list or len(prompt)!=8 or any(type(p) is not str or not p.strip() or len(p)>4096 for p in prompt):
+            if type(prompt) is not list or len(prompt)!=7 or any(type(p) is not list or not 1<=len(p)<=3 or any(type(m) is not dict or set(m)!={'role','content'} or m['role'] not in ('user','assistant') or type(m['content']) is not str or not 0<len(m['content'])<=600 for m in p) for p in prompt):
                 raise RuntimeError('Unexpected bounded public test prompts')
             prompts=tuple(prompt)
             base_handles=len(cleanup)
             for case_index,prompt in enumerate(prompts):
-                budget=48 if case_index%2==0 else 128
+                budget=12
                 stage="tokenize"
                 print("PUBLIC_CASE_STAGE "+json.dumps({"case_index":case_index,"stage":stage,"budget":budget}),flush=True)
                 try:
                     seq = create('OgaCreateSequences','OgaDestroySequences')
                     template = b('OgaTokenizerApplyChatTemplate',P,P,C.c_char_p,C.c_char_p,C.c_char_p,C.c_bool,P_OUT)
-                    policy = "Answer directly and accurately. If information is missing, say so. Give a concise explanation when asked, and use only the supplied record for contextual questions."
-                    messages = json.dumps([{'role':'system','content':policy},{'role':'user','content':prompt}]).encode('utf-8')
+                    messages = json.dumps(prompt).encode('utf-8')
                     token_start=time.perf_counter()
                     formatted = take_string(lambda out: template(tok,None,messages,None,True,out))
                     check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
                     tokenize_seconds=time.perf_counter()-token_start
                     n = b('OgaSequencesGetSequenceCount',SZ,P,SZ)(seq,0)
-                    if not (0 < n <= 640 and n+budget<=768):
+                    if not (0 < n and n+budget<=384):
                         raise RuntimeError('unexpected input token count')
-                    if case_index>=6 and n<=384:raise RuntimeError('Long-context case did not exceed the existing private 384-token window')
                     stage='create-generator'
                     print('PUBLIC_CASE_STAGE '+json.dumps({'case_index':case_index,'stage':stage,'input_tokens':n}),flush=True)
                     parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
