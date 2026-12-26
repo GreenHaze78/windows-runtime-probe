@@ -1,7 +1,7 @@
 name: Public x64 Phi-4 paired general self-check holdout
 on:
   push:
-    branches: [public-phi4-paired-self-check-x64]
+    branches: [public-phi4-paired-self-check-x64-v2]
 permissions:
   contents: read
 concurrency:
@@ -22,5 +22,5 @@ jobs:
           PROBE_ARCH: x64
         run: |
           if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '54f628791b1924bc0c11cc8a1cb319fa64bd5511fe9bedb6d2121c5d1690e82b') {throw 'Exact generic worker differs'}
-          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd0bc43784127e87ff833f9c9aab1e7e4765e8b799438a70c37caf74e3956dc04') {throw 'Exact generic prompts differ'}
+          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '84deb2eaa63f4f6ae656ceec5003c27a27a8c44e52d79941663fc294313f0ad9') {throw 'Exact generic prompts differ'}
           & ./stage-contained.ps1
