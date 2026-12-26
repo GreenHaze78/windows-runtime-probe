@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 fresh technical and context holdout
+name: Public x64 Phi-4 paired general self-check holdout
 on:
   push:
-    branches: [public-phi4-technical-holdout-x64]
+    branches: [public-phi4-paired-self-check-x64]
 permissions:
   contents: read
 concurrency:
@@ -16,8 +16,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Evaluate fresh public prompts at 12 tokens under fixed 6 GiB containment
+      - name: Compare paired fresh public prompts at 24 tokens under fixed 6 GiB containment
         shell: pwsh
         env:
           PROBE_ARCH: x64
-        run: ./stage-contained.ps1
+        run: |
+          if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '54f628791b1924bc0c11cc8a1cb319fa64bd5511fe9bedb6d2121c5d1690e82b') {throw 'Exact generic worker differs'}
+          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd0bc43784127e87ff833f9c9aab1e7e4765e8b799438a70c37caf74e3956dc04') {throw 'Exact generic prompts differ'}
+          & ./stage-contained.ps1
