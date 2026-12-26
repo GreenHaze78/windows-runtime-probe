@@ -159,98 +159,38 @@ class API:
    print('PUBLIC_DACL_RESTORE_DIFFERENCE',hex(original[2]),hex(after[2]),len(aces(original[3])),len(aces(after[3])),len(original[3]),len(after[3]),flush=True)
    raise RuntimeError('Exact security restoration not confirmed')
 def test(root):
- import hashlib
  api=API();root=Path(root).absolute()
- if root.exists():raise PermissionError('Fresh public synthetic root required')
+ if root.exists():raise PermissionError('Fresh synthetic root required')
  root.mkdir()
- close=[];security_handles=[];profile=None;sid=P();folder=None
- sd=P();token=H();text=P()
- final=bind(api.k,'GetFinalPathNameByHandleW',D,H,W,D,D)
- flush=bind(api.k,'FlushFileBuffers',B,H)
- read=bind(api.k,'ReadFile',B,H,P,D,C.POINTER(D),P)
- getdacl=bind(api.a,'GetSecurityDescriptorDacl',B,P,C.POINTER(B),C.POINTER(P),C.POINTER(B))
- def path(h):
-  out=C.create_unicode_buffer(1024);n=final(h,out,len(out),1)
-  ok(0<n<len(out),'Canonical direct path');return out.value
- def info(h,d):
-  f=FI();ok(api.info(h,C.byref(f)),'Actual identity');identity=api.identity(h,d)
-  return identity,f.attrs,(f.sizehi<<32)|f.sizelo
+ sid=P();name='PublicConflict.'+uuid.uuid4().hex;owned=False;folder=None
  try:
-  ok(api.open_token(api.current(),8,C.byref(token)),'Current user token')
-  size=D();api.token_info(token,1,None,0,C.byref(size));ok(8<=size.value<=4096,'Owner token extent')
-  data=C.create_string_buffer(size.value);ok(api.token_info(token,1,data,size,C.byref(size)),'Token user')
-  owner=P.from_buffer(data).value;owner_bytes=api.sid_bytes(owner)
-  ok(api.sid_text(owner,C.byref(text)),'Current user SID');user=C.wstring_at(text)
-  ok(api.sddl('O:'+user+'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;'+user+')',1,C.byref(sd),None),'Fresh explicit owner and DACL')
-  present=B();defaulted=B();acl=P();ok(getdacl(sd,C.byref(present),C.byref(acl),C.byref(defaulted)),'Expected DACL')
-  if not present.value or defaulted.value or not acl:raise PermissionError('Fresh DACL refused')
-  extent=struct.unpack('<H',C.string_at(acl.value+2,2))[0];expected=C.string_at(acl,extent)
-  sa=SA(C.sizeof(SA),sd,False)
-  def check_sd(h):
-   snap=api.snapshot(h)
-   if snap[0]!=owner_bytes or not snap[2]&0x1000 or aces(snap[3])!=aces(expected):raise PermissionError('Exact fresh owner/DACL mismatch')
-   return snap
-  def created_dir(p):
-   ok(api.make_dir(str(p),C.byref(sa)),'Create new explicit protected directory')
-   h=api.open(str(p),0x80000000|READ_CONTROL,3,None,3,0x200000|0x02000000,None)
-   if h in (None,0,INVALID):raise OSError(C.get_last_error(),'Retain fresh dir with share read/write no delete')
-   close.append(h);check_sd(h);return h
-  parent=root/'public-stage';child=parent/'nested';f=child/'sample.bin'
-  ph=created_dir(parent);ch=created_dir(child);parent_stamp=info(ph,True);child_stamp=info(ch,True)
-  if path(ch).casefold()!=path(ph).casefold()+'\\nested':raise PermissionError('Canonical direct child mismatch')
-  wh=api.open(str(f),0x40000000|READ_CONTROL,0,C.byref(sa),1,0x200000|0x80,None)
-  if wh in (None,0,INVALID):raise OSError(C.get_last_error(),'CREATE_NEW protected file')
-  close.append(wh);check_sd(wh);before=info(wh,False);payload=(b'public synthetic exact stream\n'*131072)
-  for pos in range(0,len(payload),1024*1024):
-   b=payload[pos:pos+1024*1024];n=D();ok(api.write_file(wh,C.create_string_buffer(b,len(b)),len(b),C.byref(n),None),'Native write exact chunk')
-   if n.value!=len(b):raise OSError('Short write')
-  ok(flush(wh),'FlushFileBuffers');after=info(wh,False)
-  if after[:2]!=before[:2] or after[2]!=len(payload):raise PermissionError('Fresh file immutable identity/attributes changed')
-  ok(api.close(wh),'Close writer');close.remove(wh)
-  rh=api.open(str(f),0x80000000,1,None,3,0x200000,None)
-  if rh in (None,0,INVALID):raise OSError(C.get_last_error(),'Reopen actual exact file')
-  close.append(rh);check_sd(rh)
-  if info(rh,False)!=after or path(rh).casefold()!=path(ch).casefold()+'\\sample.bin':raise PermissionError('Reopened identity differs')
-  digest=hashlib.sha256();count=0
-  while True:
-   b=C.create_string_buffer(1024*1024);n=D();ok(read(rh,b,len(b),C.byref(n),None),'Read back exact fresh bytes')
-   if not n.value:break
-   count+=n.value;digest.update(b.raw[:n.value])
-  if count!=len(payload) or digest.digest()!=hashlib.sha256(payload).digest():raise PermissionError('Actual fresh bytes differ')
-  if info(ph,True)[:2]!=parent_stamp[:2] or info(ch,True)[:2]!=child_stamp[:2]:raise PermissionError('Retained parent identity changed')
-  print('PUBLIC_NESTED_PROTECTED_CREATE_WRITE_FLUSH_READBACK_PASS',count,flush=True)
-  for p,d in ((parent,True),(child,True),(f,False)):
-   h,key=api.open_direct(p,d);security_handles.append((h,key,d,None))
-   orig=check_sd(h);api.set_acl(h,orig[3]);base=api.snapshot(h)
-   if base[:2]!=orig[:2] or base[3]!=orig[3] or base[2]!=(orig[2]|0x400):raise PermissionError('Fresh normalized baseline mismatch')
-   security_handles[-1]=(h,key,d,base)
-  name='PublicNested.'+uuid.uuid4().hex
-  if api.create(name,'Public fresh nested stage','Temporary generic profile',None,0,C.byref(sid))!=0 or not sid:raise PermissionError('Create new public profile')
-  profile=name;folder=api.profile_path(sid)
-  for h,identity,d,base in security_handles:api.grant_rx(h,sid,base)
-  for h,identity,d,base in reversed(security_handles):
-   if api.identity(h,d)!=identity:raise PermissionError('Exact ACL handle identity changed')
-   api.restore(h,base)
-  if api.snapshot(rh)!=security_handles[-1][3] or info(rh,False)!=after:raise PermissionError('Retained read handle security/identity mismatch')
-  print('PUBLIC_NESTED_ACL_LEASE_WITH_HELD_READ_HANDLES_PASS',flush=True)
+  hr=api.create(name,'Public collision probe','Generic zero capability',None,0,C.byref(sid))
+  if hr!=0 or not sid:raise OSError(hr,'Original fresh profile refused')
+  owned=True;folder=api.profile_path(sid);original=api.sid_bytes(sid)
+  duplicate=P()
+  try:
+   second=api.create(name,'Unowned collision probe','Must never adopt',None,0,C.byref(duplicate))
+   if second&0xffffffff!=0x800700b7:raise RuntimeError('Documented existing-profile conflict not observed')
+   if duplicate:raise RuntimeError('Existing profile unexpectedly returned a SID pointer')
+   if not folder.exists() or api.sid_bytes(sid)!=original:raise PermissionError('Original profile altered by collision')
+   print('PUBLIC_ATOMIC_EXISTING_PROFILE_CONFLICT_0x800700B7',flush=True)
+  finally:
+   if duplicate:api.free_sid(duplicate)
+  if api.delete(name)!=0 or folder.exists():raise RuntimeError('Original owner cleanup failed')
+  owned=False;api.free_sid(sid);sid=P()
+  hr=api.create(name,'Public new post-delete identity','Generic registration availability proof',None,0,C.byref(sid))
+  if hr!=0 or not sid:raise RuntimeError('Same name cannot be recreated')
+  owned=True
+  if api.sid_bytes(sid)!=original:raise PermissionError('Derived name SID changed')
+  folder=api.profile_path(sid)
+  if api.delete(name)!=0 or folder.exists():raise RuntimeError('Post-delete verification cleanup failed')
+  owned=False;api.free_sid(sid);sid=P()
+  print('PUBLIC_ATOMIC_PROFILE_OWNERSHIP_AND_RECREATE_PASS',flush=True)
  finally:
-  failures=[]
-  for h,identity,d,base in reversed(security_handles):
-   try:
-    if base is not None:api.restore(h,base)
-    ok(api.close(h),'Close retained ACL handle')
-   except BaseException:failures.append('ACL restoration')
-  for h in reversed(close):
-   try:ok(api.close(h),'Close direct stage handle')
-   except BaseException:failures.append('Direct close')
-  if profile:
-   if api.delete(profile)!=0 or (folder is not None and folder.exists()):failures.append('Generic profile delete')
+  if owned:
+   if api.delete(name)!=0 or (folder is not None and folder.exists()):raise RuntimeError('Owned profile cleanup unresolved')
   if sid:api.free_sid(sid)
-  if sd and api.free(sd):failures.append('Descriptor release')
-  if text and api.free(text):failures.append('SID text release')
-  if token:ok(api.close(token),'Close token')
-  if failures:raise RuntimeError('; '.join(failures))
- print('PUBLIC_NESTED_STAGE_CLEAN_EXIT',flush=True)
+ print('PUBLIC_PROFILE_CONFLICT_CLEAN_EXIT',flush=True)
 if __name__=='__main__':
- if len(sys.argv)!=2 or sys.platform!='win32' or sys.version_info[:3]!=(3,14,11):raise SystemExit('Exact authenticated native Python and explicit fresh generic root required')
+ if len(sys.argv)!=2 or sys.platform!='win32' or sys.version_info[:3]!=(3,14,11):raise SystemExit('Exact authenticated native Python and fresh generic root required')
  test(sys.argv[1])
