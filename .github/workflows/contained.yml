@@ -1,7 +1,7 @@
 name: Public x64 Phi-4 exact 384 adaptive budget holdout
 on:
   push:
-    branches: [public-phi4-adaptive-384-x64-v2]
+    branches: [public-phi4-adaptive-384-x64]
 permissions:
   contents: read
 concurrency:
