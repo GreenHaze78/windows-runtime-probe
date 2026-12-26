@@ -1,7 +1,7 @@
-name: Public Windows local browser capability
+name: Public Windows local-file profile persistence
 on:
   push:
-    branches: [public-local-browser-capability]
+    branches: [public-local-profile-persistence]
 permissions:
   contents: read
 concurrency:
@@ -16,10 +16,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Exact public Edge diagnostic with process outbound restriction
+      - name: Actual local-file profile restart on signed x64 Edge
         shell: pwsh
         run: |
-          if ((Get-FileHash -LiteralPath ./probe_edge.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '962eb1fade0e940ac23903d47bc4f6ca08e5a0bdc4b978426d41d2325c72ffcd') {throw 'Exact public harness mismatch'}
+          if ((Get-FileHash -LiteralPath ./probe_edge.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '45235a1087bc6ec8f4d118395401505fa85ab610cfa3a7a9a66999f08a7ea14c') {throw 'Exact public harness mismatch'}
           & ./probe_edge.ps1
   arm64:
     needs: x64
@@ -30,8 +30,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Exact public Edge diagnostic on ARM with process outbound restriction
+      - name: Actual local-file profile restart on signed ARM64 Edge
         shell: pwsh
         run: |
-          if ((Get-FileHash -LiteralPath ./probe_edge.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '962eb1fade0e940ac23903d47bc4f6ca08e5a0bdc4b978426d41d2325c72ffcd') {throw 'Exact public harness mismatch'}
+          if ((Get-FileHash -LiteralPath ./probe_edge.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '45235a1087bc6ec8f4d118395401505fa85ab610cfa3a7a9a66999f08a7ea14c') {throw 'Exact public harness mismatch'}
           & ./probe_edge.ps1
