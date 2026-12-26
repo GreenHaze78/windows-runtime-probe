@@ -23,7 +23,7 @@ jobs:
           sha256sum -c <<'PINS'
           4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e  Cargo.lock
           1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444  Cargo.lock.upstream
-          777720daabd3e08c556140ef95cd84b52f162e95f1f81ee5dfcb74c738ca34e5  build_public_linux_core.sh
+          3a203c42a6cc57499ca8bba1a7878292c44cffb0fa0124b34a6cd8365a17a726  build_public_linux_core.sh
           d67c2926dfcd994fa7ed6fa45d4f3585521c0b05782848fb8370bf395e51e877  exact-linux-runtime-public-pins.json
           ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1  exact-public-source-plan.json
           9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc  exact-upstream-source-tree.json
@@ -48,6 +48,7 @@ jobs:
           7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78  stage_crates.py
           38a83c2eaf889bc325ab473690c7ac8473d0ec12907b2ed8e91cee38026517c3  verify_public_linux_releases.py
           dbca43b33a99bef5b3e8d0042903b0ab8b0f8c4ed1e8bbb84eb4cb742c60436d  stage_public_nlp.py
+          58d3235e72c6c63d1f8f846711fed06a5c9c27d9bf740ef42281a202a0ad3e7a  export_public_linux_core.py
           PINS
       - name: Check standard public runner resources before staging
         shell: bash
@@ -74,8 +75,16 @@ jobs:
           set -euo pipefail
           export VERIFIED_PORTABLE_ROOT="$RUNNER_TEMP/exact-public-provenance/portable"
           bash build_public_linux_core.sh
+      - name: Transfer only exact qualified public core
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-linux-core-exact
+          path: ${{ runner.temp }}/exact-public-linux-core-transfer/public-linux-core.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
       - name: Remove public disposable verification scratch
         if: always()
         shell: bash
         run: |
-          rm -rf -- "$RUNNER_TEMP/exact-public-provenance"
+          rm -rf -- "$RUNNER_TEMP/exact-public-provenance" "$RUNNER_TEMP/exact-public-linux-core-transfer"

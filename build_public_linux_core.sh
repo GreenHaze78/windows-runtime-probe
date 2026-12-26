@@ -73,4 +73,6 @@ cp "$ROOT/core-1.so" "$ROOT/demo/pydantic_core/_pydantic_core.cpython-314-x86_64
 run "$PY" -I -S -B "$RECIPE/project_typing_extension.py" "$ROOT/typing" "$ROOT/demo"
 run "$PY" -I -S -B "$RECIPE/public_linux_core_demo.py" "$ROOT/demo"
 echo "PUBLIC_REBUILT_LINUX_CORE_QUALIFIED $(sha256sum "$ROOT/core-1.so" | cut -d' ' -f1)"
-# Intentionally NO artifact upload. Separately approve the precise output.
+# Exact transfer is authorized only by a separate owner approval. The
+# actual export follows exact hash match and strict runtime success.
+ /usr/bin/python3 -I -S -B "$RECIPE/export_public_linux_core.py" "$ROOT/core-1.so" "$RUNNER_TEMP/exact-public-linux-core-transfer"
