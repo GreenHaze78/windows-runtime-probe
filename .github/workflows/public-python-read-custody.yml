@@ -1,0 +1,113 @@
+name: Public interpreter read-only custody qualification
+on:
+  push:
+    paths:
+      - '.github/workflows/public-python-read-custody.yml'
+permissions: {}
+jobs:
+  identity:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: X64
+            suffix: amd64
+            machine: '8664'
+            pin: 52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964
+          - runner: windows-11-arm
+            arch: ARM64
+            suffix: arm64
+            machine: 'aa64'
+            pin: e3468b4af2bec7dd6390a271f347213b1a18658b0bf33a9d2b73554a2fba536e
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - name: Verify pinned public interpreter and compare file identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = Get-CimInstance Win32_OperatingSystem
+          if ($v.TotalVisibleMemorySize -lt 14000000 -or (Get-PSDrive C).Free -lt 1GB) { throw 'Resource floor not met' }
+          if ($env:RUNNER_ARCH -ne '${{ matrix.arch }}') { throw 'Unexpected runner architecture' }
+          $dir = Join-Path $env:RUNNER_TEMP 'generic-file-id'
+          New-Item -Type Directory -Path $dir | Out-Null
+          $zip = Join-Path $dir 'python.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-${{ matrix.suffix }}.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -ne '${{ matrix.pin }}') { throw 'Public interpreter archive mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $dir 'python')
+          $py = Join-Path $dir 'python/python.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath $py
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=Python Software Foundation,*') { throw 'Interpreter publisher admission failed' }
+          $code = @'
+          import ctypes as c, ctypes.wintypes as w, os, sys, stat, tempfile, pathlib, msvcrt, json, hashlib
+          assert sys.version_info[:3] == (3,14,11) and sys.platform == 'win32'
+          k=c.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+          k.GetCurrentProcess.restype=w.HANDLE
+          k.IsWow64Process2.argtypes=[w.HANDLE,c.POINTER(w.USHORT),c.POINTER(w.USHORT)]
+          k.IsWow64Process2.restype=w.BOOL
+          a,b=w.USHORT(),w.USHORT()
+          assert k.IsWow64Process2(k.GetCurrentProcess(),c.byref(a),c.byref(b)) and a.value==0 and b.value==0x${{ matrix.machine }}
+          class FileId(c.Structure):
+              _fields_=[('volume',c.c_uint64),('id',c.c_ubyte*16)]
+          class Basic(c.Structure):
+              _fields_=[('created',c.c_int64),('accessed',c.c_int64),('written',c.c_int64),('changed',c.c_int64),('attributes',w.DWORD)]
+          class Standard(c.Structure):
+              _fields_=[('allocation',c.c_int64),('size',c.c_int64),('links',w.DWORD),('pending',c.c_ubyte),('directory',c.c_ubyte)]
+          k.CreateFileW.argtypes=[w.LPCWSTR,w.DWORD,w.DWORD,c.c_void_p,w.DWORD,w.DWORD,w.HANDLE]
+          k.CreateFileW.restype=w.HANDLE
+          k.GetFileInformationByHandleEx.argtypes=[w.HANDLE,c.c_int,c.c_void_p,w.DWORD]
+          k.GetFileInformationByHandleEx.restype=w.BOOL
+          k.GetFinalPathNameByHandleW.argtypes=[w.HANDLE,w.LPWSTR,w.DWORD,w.DWORD]
+          k.GetFinalPathNameByHandleW.restype=w.DWORD
+          k.CloseHandle.argtypes=[w.HANDLE]; k.CloseHandle.restype=w.BOOL
+          def info(h,kind,typ):
+              x=typ()
+              if not k.GetFileInformationByHandleEx(h,kind,c.byref(x),c.sizeof(x)): raise c.WinError(c.get_last_error())
+              return x
+          def snapshot(h):
+              f=info(h,18,FileId); u=info(h,0,Basic); s=info(h,1,Standard)
+              path=c.create_unicode_buffer(32768)
+              n=k.GetFinalPathNameByHandleW(h,path,len(path),0)
+              assert 0<n<len(path)
+              return (f.volume,bytes(f.id).hex(),u.attributes,u.written,u.changed,s.size,s.links,s.pending,s.directory,path.value)
+          fields=('st_dev','st_ino','st_mode','st_size','st_nlink','st_mtime_ns')
+          def values(s):return {x:getattr(s,x) for x in fields}
+          import zipfile
+          root=pathlib.Path(sys.executable).parent
+          archive=root.parent/'python.zip'
+          assert root==pathlib.Path(os.environ['RUNNER_TEMP'])/'generic-file-id'/'python'
+          k.GetFileType.argtypes=[w.HANDLE];k.GetFileType.restype=w.DWORD
+          assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+          with zipfile.ZipFile(archive) as z:
+              pins={i.filename:(i.file_size,hashlib.sha256(z.read(i)).hexdigest()) for i in z.infolist() if not i.is_dir()}
+              assert set(pins)=={p.name for p in root.iterdir()} and len(pins) in (35,36)
+              total=0
+              for name,(size,pin) in sorted(pins.items()):
+                  p=root/name
+                  before=p.lstat()
+                  assert stat.S_ISREG(before.st_mode) and before.st_nlink==1 and not before.st_file_attributes&0x400
+                  h=k.CreateFileW(str(p),0x80000000,1,None,3,0x00200000,None)
+                  if h==c.c_void_p(-1).value:raise c.WinError(c.get_last_error())
+                  try:
+                      ns=snapshot(h)
+                      assert k.GetFileType(h)==1 and ns[0] and int(ns[1],16) and not ns[2]&0x400 and ns[5]==size and ns[6]==1 and not ns[7] and not ns[8]
+                      assert os.path.normcase(ns[-1])==os.path.normcase(chr(92)*2+'?'+chr(92)+str(p))
+                      with p.open('rb') as f:
+                          opened=os.fstat(f.fileno())
+                          a, b=values(before),values(opened)
+                          expected=a['st_mode'] & ~0o111 if p.suffix.lower() in ('.exe','.cmd','.bat','.com') else a['st_mode']
+                          assert b['st_mode']==expected and all(a[x]==b[x] for x in fields if x!='st_mode')
+                          real=msvcrt.get_osfhandle(f.fileno())
+                          assert snapshot(real)==ns
+                          assert hashlib.file_digest(f,'sha256').hexdigest()==pin
+                          assert snapshot(real)==ns and snapshot(h)==ns and values(os.fstat(f.fileno()))==b
+                      assert values(p.lstat())==a
+                  finally:assert k.CloseHandle(h)
+                  total+=size
+                  print(json.dumps({'file':name,'bytes':size,'sha256_match':True,'file_identity_match':True,'mode_path':a['st_mode'],'mode_descriptor':b['st_mode'],'running_image':p==pathlib.Path(sys.executable)}))
+          print(json.dumps({'result':'PASS_PUBLIC_RUNTIME_CUSTODY','files':len(pins),'bytes':total,'machine':hex(b.value) if hasattr(b,'value') else os.environ['RUNNER_ARCH'],'no_model_or_profile':True}))
+          '@
+          Set-Content -LiteralPath (Join-Path $dir 'probe.py') -Value $code -Encoding utf8NoBOM
+          & $py -I -S -B (Join-Path $dir 'probe.py')
+          if ($LASTEXITCODE -ne 0) { throw "Probe failed: $LASTEXITCODE" }
