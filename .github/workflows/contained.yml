@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 derived in-memory configuration custody
+name: Public x64 Phi-4 kernel read-only derived configuration custody
 on:
   push:
-    branches: [public-phi4-derived-config-x64]
+    branches: [public-phi4-readonly-config-x64]
 permissions:
   contents: read
 concurrency:
@@ -16,11 +16,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Focus on derived 768 native buffer and exact 384 source custody
+      - name: Focus on kernel enforced read-only effective configuration and original source custody
         shell: pwsh
         env:
           PROBE_ARCH: x64
         run: |
-          if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'db970c7950448bc820e99388de960178eaf181b86e30fc62681d221e01eb23bf') {throw 'Exact generic worker differs'}
-          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8829371692ecf2802c2517be2ea2169f6b8ae00b5e90f5865789d5564af0ddb2') {throw 'Exact generic prompts differ'}
+          if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd0fabfc68c6e7aa50f33c5afd467fb07f57a48d1c2c29f13be54c3d6f3de18fe') {throw 'Exact generic worker differs'}
+          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5abdafeac2e86a1ad4ae7db1ff6eb6bc850e9405e6a76fdce42d15a4f1586668') {throw 'Exact generic prompts differ'}
           & ./stage-contained.ps1
