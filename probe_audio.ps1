@@ -1,4 +1,4 @@
-# Generic public browser capability only; no private application or data.
+# Generic public local audio capability only; no private application or data.
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if ($env:GITHUB_REPOSITORY -ne 'GreenHaze78/windows-runtime-probe' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -notin @('X64','ARM64')) { throw 'Expected exact public standard Windows runner' }
@@ -8,8 +8,8 @@ $disk=Get-Item -LiteralPath $env:RUNNER_TEMP
 $free=(Get-PSDrive -Name $disk.PSDrive.Name).Free
 if ($free -lt 2GB) { throw 'Insufficient public runner storage' }
 Write-Host "PUBLIC_BROWSER_RESOURCE RAM_KIB=$($os.FreePhysicalMemory) STORAGE_BYTES=$free RUNNER_ARCH=$env:RUNNER_ARCH"
-$probe=Join-Path $PSScriptRoot 'Browser_Local_Capability_Probe.html'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $probe).Hash.ToLowerInvariant() -ne '043347205a427c5dd49a2463b8cf506dbe82697c1329e18902cc280b12fbe69c') {throw 'Exact reviewed public diagnostic mismatch'}
+$pins=@{'audio.html'='48bcbd91106714f6121b631259520d0296e4560daf4318bd5b054576a239a711';'audio_probe.js'='333aee23d505158d87bb6b9ef10544de08888cab6c68e749a24881e6726f7e12';'probe_worklet.js'='39254619d6929173adf00d07d7f90fcac306ed6c7e20f3ad63adceea828410a2'}
+foreach($name in $pins.Keys) {if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot $name)).Hash.ToLowerInvariant() -ne $pins[$name]) {throw 'Exact generic audio diagnostic mismatch'}}
 $browserCandidates=@()
 foreach($root in @(${env:ProgramFiles(x86)},$env:ProgramFiles)) {if ($root) {$browserCandidates+=Join-Path $root 'Microsoft\Edge\Application\msedge.exe'}}
 $edge=$browserCandidates | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
@@ -39,7 +39,7 @@ foreach ($bin in @($edge,$driver)) {
 }
 $id=[Guid]::NewGuid().ToString('N')
 $profile=Join-Path $env:RUNNER_TEMP "public-browser-$id"
-$rule="public-browser-outbound-block-$id";$proc=$null;$session=$null;$ruleMade=$false;$clean=$true
+$rule="public-browser-outbound-block-$id";$proc=$null;$session=$null;$ruleMade=$false;$clean=$true;$contentListener=$null;$contentJob=$null
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 try {$listener.Start();$port=([Net.IPEndPoint]$listener.LocalEndpoint).Port} finally {$listener.Stop()}
 $base="http://127.0.0.1:$port"
@@ -59,24 +59,55 @@ try {
  $cap=@{capabilities=@{alwaysMatch=@{browserName='MicrosoftEdge';'ms:edgeOptions'=@{binary=$edge;args=@('--headless=new',"--user-data-dir=$profile",'--no-first-run','--no-default-browser-check')}}}}|ConvertTo-Json -Depth 8 -Compress
  $response=Invoke-RestMethod -Uri "$base/session" -Method Post -ContentType 'application/json' -Body $cap -TimeoutSec 30
  $session=$response.value.sessionId;if(-not $session){throw 'EdgeDriver did not create an exact session'}
- $uri=([Uri]([IO.Path]::GetFullPath($probe))).AbsoluteUri
- if(-not $uri.StartsWith('file:///')){throw 'Expected local HTML file URL; no content server'}
+
+ # Exact public local content server only. No remote URLs or private files.
+ $contentListener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+ $contentListener.Start()
+ $contentPort=([Net.IPEndPoint]$contentListener.LocalEndpoint).Port
+ if(-not (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)){throw 'Existing thread-job capability unavailable; no installation'}
+ $contentJob=Start-ThreadJob -ArgumentList $contentListener,$PSScriptRoot,$contentPort -ScriptBlock {
+   param($listener,$root,$port)
+   $ErrorActionPreference='Stop'
+   $routes=@{'/audio.html'=@('audio.html','text/html; charset=utf-8');'/audio_probe.js'=@('audio_probe.js','text/javascript; charset=utf-8');'/probe_worklet.js'=@('probe_worklet.js','text/javascript; charset=utf-8')}
+   while($true){
+    try{$client=$listener.AcceptTcpClient()}catch{break}
+    try{
+     $client.ReceiveTimeout=3000;$client.SendTimeout=3000;$stream=$client.GetStream()
+     $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::ASCII,$false,1024,$true)
+     $line=$reader.ReadLine();$hostCount=0;$hostOK=$false;$length=0
+     for($n=0;$n -lt 64;$n++){
+      $h=$reader.ReadLine();if($null -eq $h){break};if($h -eq ''){break}
+      $length+=$h.Length;if($length -gt 8192){break}
+      if($h -match '^Host:\s*(.*)$'){$hostCount++;$hostOK=$Matches[1] -ceq "127.0.0.1:$port"}
+     }
+     $m=[regex]::Match([string]$line,'^GET (/[a-z_.]+) HTTP/1\.[01]$')
+     if($m.Success -and $hostCount -eq 1 -and $hostOK -and $routes.ContainsKey($m.Groups[1].Value)){
+      $row=$routes[$m.Groups[1].Value];$data=[IO.File]::ReadAllBytes((Join-Path $root $row[0]))
+      $head="HTTP/1.1 200 OK`r`nContent-Type: $($row[1])`r`nContent-Length: $($data.Length)`r`nCache-Control: no-store`r`nContent-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'`r`nPermissions-Policy: microphone=(self), camera=()`r`nX-Content-Type-Options: nosniff`r`nConnection: close`r`n`r`n"
+     } else {$data=[byte[]]::new(0);$head="HTTP/1.1 404 Not Found`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"}
+     $bytes=[Text.Encoding]::ASCII.GetBytes($head);$stream.Write($bytes,0,$bytes.Length);if($data.Length){$stream.Write($data,0,$data.Length)}
+    } catch {} finally {$client.Dispose()}
+   }
+ }
+ $uri="http://127.0.0.1:$contentPort/audio.html"
  $null=Invoke-RestMethod -Uri "$base/session/$session/url" -Method Post -ContentType 'application/json' -Body (@{url=$uri}|ConvertTo-Json -Compress) -TimeoutSec 20
  $body=@{script="return document.getElementById('result')?.textContent || '';";args=@()}|ConvertTo-Json -Compress
  $text=''
- for($i=0;$i -lt 50;$i++){
+ for($i=0;$i -lt 100;$i++){
   $result=Invoke-RestMethod -Uri "$base/session/$session/execute/sync" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 3
   $text=[string]$result.value
-  if($text -match 'Blob worker \+ named File \+ Wasm:' -or $text -match 'Blocked:'){break}
-  Start-Sleep -Milliseconds 200
+  if($text.StartsWith('{')){break};Start-Sleep -Milliseconds 200
  }
- Write-Host "PUBLIC_EXACT_BROWSER_DIAGNOSTIC_RESULT_BEGIN`n$text`nPUBLIC_EXACT_BROWSER_DIAGNOSTIC_RESULT_END"
- if($text -notmatch 'Origin: file:' -or $text -notmatch '"name":"sample\.bin","bytes":"1,2,3","wasm":true' -or $text -match 'Blocked:'){throw 'Exact local browser capability probe failed'}
- Write-Host 'PUBLIC_EXACT_LOCAL_FILE_BROWSER_CAPABILITY_PASS'
+ Write-Host "PUBLIC_GENERIC_AUDIO_RESULT_BEGIN`n$text`nPUBLIC_GENERIC_AUDIO_RESULT_END"
+ $result=$text|ConvertFrom-Json
+ if(-not $result.secureContext -or -not $result.offlineWorklet -or @($result.rows).Count -ne 4 -or @($result.rows|Where-Object {-not $_.pass}).Count -ne 0){throw 'Generic native browser synthetic audio worklet qualification failed'}
+ Write-Host 'PUBLIC_LOCAL_AUDIO_WORKLET_FOUR_RATES_PASS'
 } finally {
  try {
    if($session){$null=Invoke-RestMethod -Uri "$base/session/$session" -Method Delete -TimeoutSec 10;$session=$null}
  }catch{$clean=$false;Write-Host 'PUBLIC_BROWSER_SESSION_CLOSE_UNCONFIRMED'}
+ if($contentListener){$contentListener.Stop()}
+ if($contentJob){try{Wait-Job -Job $contentJob -Timeout 5|Out-Null;if($contentJob.State -ne 'Completed'){$clean=$false;Stop-Job -Job $contentJob};Remove-Job -Job $contentJob}catch{$clean=$false}}
  if($proc -and -not $proc.HasExited){try{Stop-Process -Id $proc.Id; if(-not $proc.WaitForExit(5000)){$clean=$false}}catch{$clean=$false}}
  # Verify unique disposable profile browser process shutdown; never kill any unrelated process.
  for($i=0;$i -lt 30;$i++){
