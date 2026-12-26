@@ -80,7 +80,7 @@ jobs:
                   for read_only in (False,True):
                       os.chmod(p, stat.S_IREAD if read_only else stat.S_IREAD|stat.S_IWRITE)
                       initial=values(p.lstat())
-                      h=k.CreateFileW(str(p),0x80,1,None,3,0x00200000,None)
+                      h=k.CreateFileW(str(p),0x80000000,1,None,3,0x00200000,None)
                       if h==c.c_void_p(-1).value:raise c.WinError(c.get_last_error())
                       try:
                           path_native=snapshot(h)
@@ -110,7 +110,7 @@ jobs:
           with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as td:
               p=pathlib.Path(td)/'link-target.txt';p.write_bytes(b'generic')
               os.link(p,pathlib.Path(td)/'alias.txt')
-              h=k.CreateFileW(str(p),0x80,1,None,3,0x00200000,None)
+              h=k.CreateFileW(str(p),0x80000000,1,None,3,0x00200000,None)
               assert h!=c.c_void_p(-1).value
               try:assert snapshot(h)[6]==2
               finally:assert k.CloseHandle(h)
