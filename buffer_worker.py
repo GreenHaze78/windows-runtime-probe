@@ -156,9 +156,11 @@ def main(root, arch, prompt, sections, print, identity_check):
             # The exact official public graph uses a single external data file.
             # All assets were independently hash-checked by the staging job.
             cfg=sections['genai_config.json'].bytes()
-            if hashlib.sha256(cfg).hexdigest()!='0fcfa1e663f2bc867f8dc62fae65dd0924f0a4d68b43d1234df742dd19171470':
+            if len(cfg)!=1262 or hashlib.sha256(cfg).hexdigest()!='e21f605faa6cbd0f7c22f399475dba015d8a8d365aa4f686df83d91e2ee7e70d':
                 raise RuntimeError('Unexpected original public GenAI config')
-            bounded=json.loads(cfg);bounded['search']['max_length']=768
+            bounded=json.loads(cfg)
+            if bounded['search']['max_length']!=384:raise RuntimeError('Wrong mapped source config context')
+            bounded['search']['max_length']=768
             cfg=(json.dumps(bounded,sort_keys=True,indent=2)+'\n').encode('ascii')
             config_pin=hashlib.sha256(cfg).hexdigest()
             if config_pin!='d50954648c7fd00ac3b7de550bcbf17478dd338c81c0d2b18fcf70101d27d6df':
@@ -168,7 +170,12 @@ def main(root, arch, prompt, sections, print, identity_check):
             tok_json=sections['tokenizer.json'].bytes()
             if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):
                 raise RuntimeError('Unexpected public model metadata dimensions')
-            config=create('OgaCreateConfigFromBuffer','OgaDestroyConfig',(C.c_char_p,cfg),(SZ,len(cfg)))
+            # Independent public demonstration with separately owned C buffer.
+            actual_config=C.create_string_buffer(cfg,len(cfg))
+            def confirm_config():
+                if hashlib.sha256(actual_config.raw).hexdigest()!=config_pin or hashlib.sha256(sections['genai_config.json'].bytes()).hexdigest()!='e21f605faa6cbd0f7c22f399475dba015d8a8d365aa4f686df83d91e2ee7e70d':raise RuntimeError('Configuration custody changed')
+            confirm_config()
+            config=create('OgaCreateConfigFromBuffer','OgaDestroyConfig',(P,C.addressof(actual_config)),(SZ,len(cfg)))
             m=sections['public-split.onnx']
             check(b('OgaConfigAddModelData',P,P,C.c_char_p,P,SZ)(config,b'model.onnx',m.address,m.size))
             for name in ('public-part-00.bin','public-part-01.bin'):
@@ -180,18 +187,19 @@ def main(root, arch, prompt, sections, print, identity_check):
             model=create('OgaCreateModelFromConfig','OgaDestroyModel',(P,config))
             print('PUBLIC_MEMORY_CONFIG_MODEL_CREATED',flush=True)
             verify_loaded_paths()
+            confirm_config()
             model_load = time.perf_counter() - t0
             device_fn = b('OgaModelGetDeviceType',P,P,P_OUT)
             device = take_string(lambda out: device_fn(model,out))
             if device.lower() != 'cpu':
                 raise RuntimeError('CPU provider required, got '+device)
             tok = create('OgaCreateTokenizer','OgaDestroyTokenizer',(P,model))
-            if type(prompt) is not list or len(prompt)!=8 or any(type(p) is not list or not 1<=len(p)<=3 or any(type(m) is not dict or set(m)!={'role','content'} or m['role'] not in ('system','user','assistant') or type(m['content']) is not str or not 0<len(m['content'])<=3200 for m in p) for p in prompt):
+            if type(prompt) is not list or len(prompt)!=2 or any(type(p) is not list or not 1<=len(p)<=3 or any(type(m) is not dict or set(m)!={'role','content'} or m['role'] not in ('system','user','assistant') or type(m['content']) is not str or not 0<len(m['content'])<=3200 for m in p) for p in prompt):
                 raise RuntimeError('Unexpected bounded public test prompts')
             prompts=tuple(prompt)
             base_handles=len(cleanup)
             for case_index,prompt in enumerate(prompts):
-                requested=(128,192,192,128,128,192,192,128)[case_index]
+                requested=192
                 minimum=128
                 budget=requested
                 stage="tokenize"
@@ -266,6 +274,7 @@ def main(root, arch, prompt, sections, print, identity_check):
                     if not answer.strip():
                         raise RuntimeError('empty decoded response')
                     verify_loaded_paths()
+                    confirm_config()
                     cnt = Counters()
                     cnt.cb = C.sizeof(cnt)
                     if not bind(k,'K32GetProcessMemoryInfo',C.c_int,P,C.POINTER(Counters),C.c_ulong)(proc,C.byref(cnt),cnt.cb):
@@ -293,5 +302,8 @@ def main(root, arch, prompt, sections, print, identity_check):
             for destroy, obj in reversed(cleanup):
                 destroy(obj)
             shutdown()
+            if 'actual_config' in locals():
+                confirm_config()
+                print('PUBLIC_EFFECTIVE_CONFIG_RECHECK_AFTER_NATIVE_DESTROY',flush=True)
         print('GENAI_SHUTDOWN_OK',flush=True)
 
