@@ -159,11 +159,12 @@ def main(root, arch, prompt, sections, print, identity_check):
             if hashlib.sha256(cfg).hexdigest()!='0fcfa1e663f2bc867f8dc62fae65dd0924f0a4d68b43d1234df742dd19171470':
                 raise RuntimeError('Unexpected original public GenAI config')
             bounded=json.loads(cfg);bounded['search']['max_length']=768
+            bounded['model']['decoder']['session_options']['session.disable_prepacking']='1'
             cfg=(json.dumps(bounded,sort_keys=True,indent=2)+'\n').encode('ascii')
             config_pin=hashlib.sha256(cfg).hexdigest()
-            if config_pin!='d50954648c7fd00ac3b7de550bcbf17478dd338c81c0d2b18fcf70101d27d6df':
+            if config_pin!='63409867001c4759dbdf93e9f768dea576f906a7273e627adc601a00b02d0a8f':
                 raise RuntimeError('Unexpected derived bounded public config')
-            print('PUBLIC_BOUNDED_CONFIG_768 '+config_pin,flush=True)
+            print('PUBLIC_BOUNDED_CONFIG_768_PREPACK_DISABLED '+config_pin,flush=True)
             tok_cfg=sections['tokenizer_config.json'].bytes()
             tok_json=sections['tokenizer.json'].bytes()
             if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):

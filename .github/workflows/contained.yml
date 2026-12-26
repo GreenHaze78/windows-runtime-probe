@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 fresh technical and context holdout
+name: Public x64 Phi-4 prepacking single-option memory evaluation
 on:
   push:
-    branches: [public-phi4-technical-holdout-x64]
+    branches: [public-phi4-technical-prepack-off-x64]
 permissions:
   contents: read
 concurrency:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Evaluate fresh public prompts at 12 tokens under fixed 6 GiB containment
+      - name: Evaluate identical prompts under fixed 6 GiB containment with prepacking off
         shell: pwsh
         env:
           PROBE_ARCH: x64
