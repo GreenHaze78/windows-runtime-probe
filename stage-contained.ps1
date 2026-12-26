@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ProgressPreference = 'SilentlyContinue'
 $arch = $env:PROBE_ARCH
-if ($arch -ne 'x64') { throw 'This distinct buffer API qualification is x64 only' }
+if ($arch -ne 'arm64') { throw 'This distinct buffer API qualification is ARM64 only' }
 if ($arch -notin 'x64','arm64') { throw "Unknown architecture" }
 if (($env:RUNNER_ARCH -ne $arch.ToUpperInvariant()) -or ($env:RUNNER_OS -ne 'Windows')) { throw "Runner architecture mismatch" }
 $sys = Get-CimInstance Win32_OperatingSystem
