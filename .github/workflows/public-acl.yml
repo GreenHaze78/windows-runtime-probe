@@ -1,7 +1,7 @@
 name: Public Windows job list creation-time containment
 on:
   push:
-    branches: [public-creation-time-job-list]
+    branches: [public-creation-time-job-list-v2]
 permissions:
   contents: read
 concurrency:
@@ -19,8 +19,8 @@ jobs:
       - name: Exact synthetic profile and reversible DACL proof
         shell: pwsh
         run: |
-          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
-          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7b51ceb793fd5422ed47a1be37e9b7d35f2e2e2d3f0d176a696256b35f0b8ccf') {throw 'Exact public source mismatch'}
+          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '112082459cbe6888ca83f472a2d1af3525af76a47899384efe597220a88b14cc') {throw 'Exact public harness mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2edd07875a0d7540686c275e664990283e519c304ef5bb900007507eb7261123') {throw 'Exact public source mismatch'}
           & ./stage_public_acl.ps1
   arm64:
     needs: x64
@@ -34,6 +34,6 @@ jobs:
       - name: Exact synthetic profile and reversible DACL proof on ARM64
         shell: pwsh
         run: |
-          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
-          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7b51ceb793fd5422ed47a1be37e9b7d35f2e2e2d3f0d176a696256b35f0b8ccf') {throw 'Exact public source mismatch'}
+          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '112082459cbe6888ca83f472a2d1af3525af76a47899384efe597220a88b14cc') {throw 'Exact public harness mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2edd07875a0d7540686c275e664990283e519c304ef5bb900007507eb7261123') {throw 'Exact public source mismatch'}
           & ./stage_public_acl.ps1
