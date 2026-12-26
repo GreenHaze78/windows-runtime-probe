@@ -10,7 +10,7 @@ if($os.FreePhysicalMemory -lt 2GB/1KB -or $free -lt 1GB){throw 'Public runner re
 Write-Host "PUBLIC_ACL_RESOURCE RAM_KIB=$($os.FreePhysicalMemory) DISK_BYTES=$free NATIVE=$env:RUNNER_ARCH"
 $root=Join-Path $env:RUNNER_TEMP ('public-acl-transaction-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $root
-$rule='public-acl-python-outbound-'+[Guid]::NewGuid().ToString('N');$ruleMade=$false
+$rule='public-acl-python-outbound-'+[Guid]::NewGuid().ToString('N');$ruleMade=$false;$guiRule=$rule+'-gui';$guiMade=$false
 function Machine($path) {
  $f=[IO.File]::OpenRead($path);try{$r=[IO.BinaryReader]::new($f);if($r.ReadUInt16() -ne 0x5a4d){throw 'PE MZ expected'};$f.Position=0x3c;$off=$r.ReadUInt32();if($off -gt $f.Length-6){throw 'PE extent'};$f.Position=$off;if($r.ReadUInt32() -ne 0x4550){throw 'PE signature'};return $r.ReadUInt16()}finally{$f.Dispose()}
 }
@@ -31,13 +31,21 @@ try {
  $ruleMade=$true
  $actual=Get-NetFirewallRule -Name $rule;$flt=Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $actual
  if ("$($actual.Action)" -ne 'Block' -or "$($actual.Direction)" -ne 'Outbound' -or "$($actual.Enabled)" -ne 'True' -or $flt.Program -ine $py -or (Get-NetFirewallProfile | Where-Object {$_.Enabled -ne 'True'} | Measure-Object).Count) {throw 'Exact temporary executable outbound restriction refused'}
- Write-Host 'PUBLIC_ACL_PARENT_OUTBOUND_BLOCK_READBACK'
+ $gui=Join-Path $pyDir 'pythonw.exe'
+ $null=New-NetFirewallRule -Name $guiRule -DisplayName $guiRule -Direction Outbound -Program $gui -Action Block -Enabled True -Profile Any
+ $guiMade=$true
+ $gr=Get-NetFirewallRule -Name $guiRule;$gf=Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $gr
+ if ("$($gr.Action)" -ne 'Block' -or "$($gr.Direction)" -ne 'Outbound' -or "$($gr.Enabled)" -ne 'True' -or $gf.Program -ine $gui) {throw 'Exact temporary GUI executable outbound restriction refused'}
+ Write-Host 'PUBLIC_ACL_PARENT_AND_GUI_OUTBOUND_BLOCK_READBACK'
  & $py -I -S -B -c "import sys,ctypes,platform; assert sys.version_info[:3]==(3,14,11) and sys.flags.isolated and sys.flags.no_site; print(platform.machine())"
  if($LASTEXITCODE -ne 0){throw 'Exact local interpreter check failed'}
  & $py -I -S -B (Join-Path $PSScriptRoot 'public_acl_lease.py') (Join-Path $root 'fresh-synthetic-root')
  if($LASTEXITCODE -ne 0){throw 'Public reversible DACL/profile proof failed'}
 } finally {
- if($ruleMade){Remove-NetFirewallRule -Name $rule;if(Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue){throw 'Temporary outbound rule restoration failed'}}
- if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
- if(Test-Path -LiteralPath $root){throw 'Disposable scratch not removed'}
+ $cleanupErrors=@()
+ foreach($name in @($(if($guiMade){$guiRule}),$(if($ruleMade){$rule}))){
+   if($name){try{Remove-NetFirewallRule -Name $name;if(Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue){throw 'Temporary outbound rule remains'}}catch{$cleanupErrors+=@('Temporary rule restoration failed')}}
+ }
+ try{if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force};if(Test-Path -LiteralPath $root){throw 'Disposable scratch not removed'}}catch{$cleanupErrors+=@('Public scratch cleanup failed')}
+ if($cleanupErrors.Count){throw ($cleanupErrors -join '; ')}
 }
