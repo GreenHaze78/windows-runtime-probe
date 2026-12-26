@@ -169,8 +169,21 @@ def test(root):
  profiles=[];handles=[];sid=P();name='PublicAclRestore.'+uuid.uuid4().hex;folder=None;changed=[]
  try:
   for p,d in ((directory,True),(file,False)):
-   h,identity=api.open_direct(p,d);initial=api.snapshot(h);handles.append((h,identity,d,initial))
+   h,identity=api.open_direct(p,d);initial=api.snapshot(h)
+   # Only on the NEW explicitly protected synthetic object, establish the
+   # Windows-normalized baseline before any temporary SID/ACL lease. v2
+   # showed SetSecurityInfo adds SE_DACL_AUTO_INHERITED even on protected
+   # new objects. No pre-existing file is eligible for this operation.
    if not initial[2]&0x1000:raise PermissionError('Fresh object DACL not independently protected')
+   try:
+    api.set_acl(h,initial[3]);baseline=api.snapshot(h)
+    if (baseline[:2]!=initial[:2] or baseline[3]!=initial[3] or
+        baseline[2]!=(initial[2]|0x400) or not baseline[2]&0x1000):
+     raise PermissionError('Fresh normalized baseline changed security behavior')
+   except BaseException:
+    ok(api.close(h),'Close refused fresh normalized object');raise
+   handles.append((h,identity,d,baseline))
+   print('PUBLIC_FRESH_PROTECTED_BASELINE_NORMALIZED',hex(initial[2]),hex(baseline[2]),flush=True)
   for i in (0,1):
    hr=api.create(name,'Public synthetic ACL restoration probe','Temporary no-capabilities test',None,0,C.byref(sid))
    if hr!=0 or not sid:raise OSError(hr,'Fresh zero-capability profile creation')
