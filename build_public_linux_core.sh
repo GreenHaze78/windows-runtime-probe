@@ -42,12 +42,12 @@ run() {
  env -i PATH="$RUST:/usr/bin:/bin" HOME="$ROOT/home" LANG=C.UTF-8 CARGO_HOME="$ROOT/cargo-home" CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$ROOT/target" RUSTC="$RUSTC" PYO3_PYTHON="$PY" PYO3_BUILD_EXTENSION_MODULE=1 CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_LTO=fat RUSTFLAGS="-C force-frame-pointers=yes -C link-arg=-Wl,-z,relro,-z,now,-z,noexecstack -C link-arg=-Wl,--build-id=sha1 --remap-path-prefix=$ROOT=/public-source-build" /usr/bin/python3 -I -S -B "$RECIPE/public_kernel_offline_exec.py" "$@"
 }
 cd "$ROOT/vendored/source"
-run "$CARGO" tree --locked --offline --target x86_64-unknown-linux-gnu --edges normal,build --prefix none > "$ROOT/tree.log"
+run --public-rust-build-ipc "$CARGO" tree --locked --offline --target x86_64-unknown-linux-gnu --edges normal,build --prefix none > "$ROOT/tree.log"
 if grep -Ei '^(wit-bindgen-rt|wasi|wasip2|wasm-bindgen)([[:space:]]|$)' "$ROOT/tree.log";then exit 1;fi
 echo PUBLIC_NATIVE_TREE_EXCLUDES_WASM
 for pass in 1 2;do
  test ! -e "$ROOT/target"
- run "$CARGO" build --release --lib --target x86_64-unknown-linux-gnu --locked --offline --jobs 2
+ run --public-rust-build-ipc "$CARGO" build --release --lib --target x86_64-unknown-linux-gnu --locked --offline --jobs 2
  BINARY="$ROOT/target/x86_64-unknown-linux-gnu/release/lib_pydantic_core.so"
  test -f "$BINARY"
  cp "$BINARY" "$ROOT/core-$pass.so"
