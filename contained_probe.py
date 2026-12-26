@@ -510,10 +510,12 @@ def parent(root):
           witnesses=[line for line in lines if line.startswith(prefix)]
           if len(witnesses)!=1:raise RuntimeError('Exact child witness missing: '+prefix)
           print(witnesses[0],flush=True)
-      for marker in ('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED','PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND','PUBLIC_MEMORY_CONFIG_MODEL_CREATED','GENAI_SHUTDOWN_OK','PUBLIC_READ_ONLY_MAPPINGS_CLOSED','PUBLIC_EFFECTIVE_CONFIG_RECHECK_AFTER_NATIVE_DESTROY'):
+      for marker in ('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED','PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND','PUBLIC_MEMORY_CONFIG_MODEL_CREATED','GENAI_SHUTDOWN_OK','PUBLIC_READ_ONLY_MAPPINGS_CLOSED','PUBLIC_EFFECTIVE_CONFIG_RECHECK_AFTER_NATIVE_DESTROY','PUBLIC_EFFECTIVE_CONFIG_PAGE_READONLY','PUBLIC_EFFECTIVE_CONFIG_PAGE_RELEASED'):
           if lines.count(marker)!=1:raise RuntimeError('Missing inference witness: '+marker)
       print('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED',flush=True)
       print('PUBLIC_EFFECTIVE_CONFIG_RECHECK_AFTER_NATIVE_DESTROY',flush=True)
+      print('PUBLIC_EFFECTIVE_CONFIG_PAGE_READONLY',flush=True)
+      print('PUBLIC_EFFECTIVE_CONFIG_PAGE_RELEASED',flush=True)
       print('PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND',flush=True)
       if lines.count('PUBLIC_LOADED_PATHS_MATCH')!=len(PUBLIC_PROMPTS)+1:raise RuntimeError('Incomplete loaded path witness')
       id_lines=[line for line in lines if line.startswith('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES ')]
