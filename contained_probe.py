@@ -45,7 +45,7 @@ def api():
     current=bind(k,'GetCurrentProcess',P)()
     process_machine=C.c_ushort();native_machine=C.c_ushort()
     require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))(current,C.byref(process_machine),C.byref(native_machine)),'native architecture')
-    if process_machine.value or native_machine.value!=0x8664:raise RuntimeError('Native x64 host required')
+    if process_machine.value or native_machine.value!=0xaa64:raise RuntimeError('Native ARM64 host required')
     return k,C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True),C.WinDLL('userenv.dll',winmode=0x800,use_last_error=True)
 def token_info(a,k,process,expected=None):
     token=P();require(bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))(process,8,C.byref(token)),'OpenProcessToken')
@@ -195,7 +195,7 @@ def parent_directory_lease(k,root,folders,stack):
 def exact_inventory(root):
     python=set(p.name for p in (root/'python').iterdir())
     runtime=set(p.name for p in (root/'runtime').iterdir())
-    if len(python)!=36 or '_remote_debugging.pyd' in python or not {'pythonw.exe','python.exe','python314.dll','python314._pth','python314.zip'}<=python:
+    if len(python)!=35 or 'vcruntime140_1.dll' in python or '_remote_debugging.pyd' in python or not {'pythonw.exe','python.exe','python314.dll','python314._pth','python314.zip'}<=python:
         raise RuntimeError('Unexpected exact official interpreter inventory')
     if runtime!={'onnxruntime.dll','onnxruntime-genai.dll','onnxruntime_providers_shared.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll'}:
         raise RuntimeError('Unexpected runtime file set')
@@ -204,7 +204,7 @@ def verify_runtime_receipt(k,root,receipt,loaded):
     root=Path(root)
     if set(receipt)!=exact_inventory(root):raise RuntimeError('Unexpected full runtime receipt')
     close=bind(k,'CloseHandle',B,P)
-    mandatory={'pythonw.exe','python314.dll','vcruntime140.dll','vcruntime140_1.dll','onnxruntime.dll','onnxruntime-genai.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll'}
+    mandatory={'pythonw.exe','python314.dll','vcruntime140.dll','onnxruntime.dll','onnxruntime-genai.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll'}
     loaded_count=0
     for relative,(expected,digest) in receipt.items():
         path=root/relative
@@ -295,7 +295,7 @@ def child(entries,secret,ip,appdata,root,nonce):
         if set(sections)!=set(('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')):raise RuntimeError('Missing sections')
         child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
         child_output('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED')
-        main(Path(root),'x64',PUBLIC_PROMPTS,sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
+        main(Path(root),'arm64',PUBLIC_PROMPTS,sections,lambda v,**kw:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
     finally:
         for section in reversed(list(sections.values())):section.close()
     child_output('PUBLIC_READ_ONLY_MAPPINGS_CLOSED')
