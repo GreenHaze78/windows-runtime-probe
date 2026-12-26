@@ -170,12 +170,29 @@ def main(root, arch, prompt, sections, print, identity_check):
             tok_json=sections['tokenizer.json'].bytes()
             if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):
                 raise RuntimeError('Unexpected public model metadata dimensions')
-            # Independent public demonstration with separately owned C buffer.
-            actual_config=C.create_string_buffer(cfg,len(cfg))
+            # Public native custody demonstration: a dedicated private page,
+            # never an executable page or a heap page shared with other state.
+            class MBI(C.Structure):
+                _fields_=[('base',P),('allocation',P),('initial',C.c_uint32),('partition',C.c_uint16),('extent',SZ),('state',C.c_uint32),('protection',C.c_uint32),('kind',C.c_uint32)]
+            if C.sizeof(MBI)!=48:raise RuntimeError('Unexpected 64-bit virtual page layout')
+            allocate=bind(k,'VirtualAlloc',P,P,SZ,C.c_uint32,C.c_uint32)
+            protect=bind(k,'VirtualProtect',C.c_int,P,SZ,C.c_uint32,C.POINTER(C.c_uint32))
+            query=bind(k,'VirtualQuery',SZ,P,C.POINTER(MBI),SZ)
+            free=bind(k,'VirtualFree',C.c_int,P,SZ,C.c_uint32)
+            config_address=allocate(None,len(cfg),0x3000,4)
+            if not config_address:raise RuntimeError('Dedicated config page allocation refused')
+            def confirm_page(permission):
+                m=MBI()
+                if query(config_address,C.byref(m),C.sizeof(m))!=C.sizeof(m) or m.base!=config_address or m.allocation!=config_address or m.initial!=4 or not len(cfg)<=m.extent<=65536 or m.state!=0x1000 or m.protection!=permission or m.kind!=0x20000:raise RuntimeError('Unexpected dedicated configuration page protection')
+            confirm_page(4)
+            C.memmove(config_address,cfg,len(cfg));prior=C.c_uint32()
+            if not protect(config_address,len(cfg),2,C.byref(prior)) or prior.value!=4:raise RuntimeError('Read-only effective configuration transition refused')
             def confirm_config():
-                if hashlib.sha256(actual_config.raw).hexdigest()!=config_pin or hashlib.sha256(sections['genai_config.json'].bytes()).hexdigest()!='e21f605faa6cbd0f7c22f399475dba015d8a8d365aa4f686df83d91e2ee7e70d':raise RuntimeError('Configuration custody changed')
+                confirm_page(2)
+                if hashlib.sha256(C.string_at(config_address,len(cfg))).hexdigest()!=config_pin or hashlib.sha256(sections['genai_config.json'].bytes()).hexdigest()!='e21f605faa6cbd0f7c22f399475dba015d8a8d365aa4f686df83d91e2ee7e70d':raise RuntimeError('Configuration custody changed')
             confirm_config()
-            config=create('OgaCreateConfigFromBuffer','OgaDestroyConfig',(P,C.addressof(actual_config)),(SZ,len(cfg)))
+            print('PUBLIC_EFFECTIVE_CONFIG_PAGE_READONLY',flush=True)
+            config=create('OgaCreateConfigFromBuffer','OgaDestroyConfig',(P,config_address),(SZ,len(cfg)))
             m=sections['public-split.onnx']
             check(b('OgaConfigAddModelData',P,P,C.c_char_p,P,SZ)(config,b'model.onnx',m.address,m.size))
             for name in ('public-part-00.bin','public-part-01.bin'):
@@ -302,8 +319,10 @@ def main(root, arch, prompt, sections, print, identity_check):
             for destroy, obj in reversed(cleanup):
                 destroy(obj)
             shutdown()
-            if 'actual_config' in locals():
+            if 'config_address' in locals() and config_address:
                 confirm_config()
                 print('PUBLIC_EFFECTIVE_CONFIG_RECHECK_AFTER_NATIVE_DESTROY',flush=True)
+                if not free(config_address,0,0x8000):raise RuntimeError('Effective config page release refused')
+                print('PUBLIC_EFFECTIVE_CONFIG_PAGE_RELEASED',flush=True)
         print('GENAI_SHUTDOWN_OK',flush=True)
 
