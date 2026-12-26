@@ -23,7 +23,7 @@ jobs:
           sha256sum -c <<'PINS'
           4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e  Cargo.lock
           1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444  Cargo.lock.upstream
-          84423d992c46ff1f03057fcd9013dde2937d364a78479b6e869d957d67996964  build_public_linux_core.sh
+          1c47f4459f7cf80371d10ef62c166c5124d31113a22f2ef96bc5aa6b4669cce5  build_public_linux_core.sh
           d67c2926dfcd994fa7ed6fa45d4f3585521c0b05782848fb8370bf395e51e877  exact-linux-runtime-public-pins.json
           ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1  exact-public-source-plan.json
           9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc  exact-upstream-source-tree.json
@@ -44,7 +44,7 @@ jobs:
           a2fb0131324d6b4e4e0bb9504589fc16dc233a3903573f21331e3fd156eb2a0a  public-pins.json
           87704d89e6832c84e23842d3428a198458e940e22f07ac359e7bcbc41f06ac2d  public_kernel_offline_exec.py
           f91bff4cfcc947009e8b64f7f2ca74ae00e747eecf6ced7ce882b425a3710034  public_linux_core_demo.py
-          25ebeee84d215bac0f7fd7f621606356089fe0e1a4364795b6cc553a247ad43b  public_linux_source_fetch.py
+          fda6e773607c17d3f3ad8244a8904c854c0c5df34cce6842d39881933cc27d08  public_linux_source_fetch.py
           7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78  stage_crates.py
           38a83c2eaf889bc325ab473690c7ac8473d0ec12907b2ed8e91cee38026517c3  verify_public_linux_releases.py
           PINS

@@ -26,7 +26,7 @@ test "$("$RUSTC" --version --verbose | sed -n 's/^host: //p')" = x86_64-unknown-
 sha256sum "$PY" "$RUSTC" "$CARGO" /usr/bin/gcc /usr/bin/ld
 test "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -gt 6291456
 test "$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')" -gt 6291456
-/usr/bin/python3 -I -S -B "$RECIPE/public_linux_source_fetch.py" "$ROOT/archives"
+/usr/bin/python3 -I -S -B "$RECIPE/public_linux_source_fetch.py" "$ROOT/archives" "$ROOT/typing"
 /usr/bin/python3 -I -S -B "$RECIPE/stage_crates.py" "$ROOT/archives" "$ROOT/vendored"
 mkdir "$ROOT/cargo-home" "$ROOT/home"
 cat > "$ROOT/cargo-home/config.toml" <<EOF
@@ -67,7 +67,7 @@ grep -q 'PyInit__pydantic_core$' "$ROOT/exports.txt"
 mkdir "$ROOT/demo"
 cp -r "$ROOT/vendored/source/python/pydantic_core" "$ROOT/demo/"
 cp "$ROOT/core-1.so" "$ROOT/demo/pydantic_core/_pydantic_core.cpython-314-x86_64-linux-gnu.so"
-run "$PY" -I -S -B "$RECIPE/project_typing_extension.py" "$ROOT/archives" "$ROOT/demo"
+run "$PY" -I -S -B "$RECIPE/project_typing_extension.py" "$ROOT/typing" "$ROOT/demo"
 run "$PY" -I -S -B "$RECIPE/public_linux_core_demo.py" "$ROOT/demo"
 echo "PUBLIC_REBUILT_LINUX_CORE_QUALIFIED $(sha256sum "$ROOT/core-1.so" | cut -d' ' -f1)"
 # Intentionally NO artifact upload. Separately approve the precise output.

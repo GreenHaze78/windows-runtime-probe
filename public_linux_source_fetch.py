@@ -26,7 +26,7 @@ def fetch(url,dst,digest,cap):
  if sha(b)!=digest:raise ValueError('Exact source digest differs')
  with dst.open('xb') as f:f.write(b)
  return len(b)
-def main(root):
+def main(root,typing):
  here=Path(__file__).resolve().parent;raw=(here/'exact-public-source-plan.json').read_bytes()
  if sha(raw)!=PLAN:raise ValueError('Exact reviewed source plan differs')
  plan=json.loads(raw);assert len(plan['crates'])==101
@@ -43,6 +43,7 @@ def main(root):
   if total>256*1024**2:raise ValueError('Public source ceiling')
   print('PUBLIC_LOCKED_CRATE',name,version,q['sha256'],flush=True)
  p=json.loads((here/'public-pins.json').read_text())['x64']['typing-extensions']
- fetch(p['url'],root/p['filename'],p['sha256'],int(p['size']))
+ typing.mkdir()
+ fetch(p['url'],typing/p['filename'],p['sha256'],int(p['size']))
  print('PUBLIC_ALL_EXACT_SOURCE_ARCHIVES',total,flush=True)
-if __name__=='__main__':main(Path(sys.argv[1]))
+if __name__=='__main__':main(Path(sys.argv[1]),Path(sys.argv[2]))
