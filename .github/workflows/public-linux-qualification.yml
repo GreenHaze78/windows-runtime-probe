@@ -23,7 +23,7 @@ jobs:
           sha256sum -c <<'PINS'
           4a27b202e330a4952077f534409edec6cd28e91dc9f195de8ee2e80fe30da43e  Cargo.lock
           1ddf927d1c3788643c4b92a25060ef5bea64d0b081bda7c517193fb531506444  Cargo.lock.upstream
-          dd112a2925b0680ba9088c539fe11dc070edd09ce143ea1b204d35ce3eba7437  build_public_linux_core.sh
+          777720daabd3e08c556140ef95cd84b52f162e95f1f81ee5dfcb74c738ca34e5  build_public_linux_core.sh
           d67c2926dfcd994fa7ed6fa45d4f3585521c0b05782848fb8370bf395e51e877  exact-linux-runtime-public-pins.json
           ec263cd3b2258f0721a9b7d0dffc922508825d79d90119a48bde643cab0568c1  exact-public-source-plan.json
           9c0869a7f9beab6ed0fed1975f0be2bf8f5f8e3fbe8452807d8ad217a29b44fc  exact-upstream-source-tree.json
@@ -47,6 +47,7 @@ jobs:
           fda6e773607c17d3f3ad8244a8904c854c0c5df34cce6842d39881933cc27d08  public_linux_source_fetch.py
           7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78  stage_crates.py
           38a83c2eaf889bc325ab473690c7ac8473d0ec12907b2ed8e91cee38026517c3  verify_public_linux_releases.py
+          dbca43b33a99bef5b3e8d0042903b0ab8b0f8c4ed1e8bbb84eb4cb742c60436d  stage_public_nlp.py
           PINS
       - name: Check standard public runner resources before staging
         shell: bash

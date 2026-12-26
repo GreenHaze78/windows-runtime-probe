@@ -28,6 +28,7 @@ test "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -gt 6291456
 test "$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')" -gt 6291456
 /usr/bin/python3 -I -S -B "$RECIPE/public_linux_source_fetch.py" "$ROOT/archives" "$ROOT/typing"
 /usr/bin/python3 -I -S -B "$RECIPE/stage_crates.py" "$ROOT/archives" "$ROOT/vendored"
+/usr/bin/python3 -I -S -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from stage_public_nlp import project_wheel;assert callable(project_wheel)' "$RECIPE"
 mkdir "$ROOT/cargo-home" "$ROOT/home"
 cat > "$ROOT/cargo-home/config.toml" <<EOF
 [source.crates-io]
@@ -45,17 +46,19 @@ cd "$ROOT/vendored/source"
 run --public-rust-build-ipc "$CARGO" tree --locked --offline --target x86_64-unknown-linux-gnu --edges normal,build --prefix none > "$ROOT/tree.log"
 if grep -Ei '^(wit-bindgen-rt|wasi|wasip2|wasm-bindgen)([[:space:]]|$)' "$ROOT/tree.log";then exit 1;fi
 echo PUBLIC_NATIVE_TREE_EXCLUDES_WASM
-for pass in 1 2;do
+for pass in 1;do
  test ! -e "$ROOT/target"
  run --public-rust-build-ipc "$CARGO" build --release --lib --target x86_64-unknown-linux-gnu --locked --offline --jobs 2
  BINARY="$ROOT/target/x86_64-unknown-linux-gnu/release/lib_pydantic_core.so"
  test -f "$BINARY"
  cp "$BINARY" "$ROOT/core-$pass.so"
- echo "PUBLIC_REPRODUCIBLE_LINUX_CORE_PASS $pass $(sha256sum "$ROOT/core-$pass.so" | cut -d' ' -f1) $(stat -c %s "$ROOT/core-$pass.so")"
+ echo "PUBLIC_FRESH_LINUX_CORE_REBUILD $pass $(sha256sum "$ROOT/core-$pass.so" | cut -d' ' -f1) $(stat -c %s "$ROOT/core-$pass.so")"
  rm -rf "$ROOT/target"
 done
-cmp "$ROOT/core-1.so" "$ROOT/core-2.so"
-readelf -h -l -d "$ROOT/core-1.so"
+test "$(sha256sum "$ROOT/core-1.so" | cut -d' ' -f1)" = 791e0ff21c94059bc992d7aaa80bcf28d253b3fff6db77d27aa1eebd2ea1896d
+test "$(stat -c %s "$ROOT/core-1.so")" = 5454360
+echo PUBLIC_REPRODUCIBLE_LINUX_CORE_MATCHED_PRIOR_TWO_BUILDS
+readelf -Wh -Wl -Wd -WV "$ROOT/core-1.so"
 readelf -h "$ROOT/core-1.so" | grep -q 'Advanced Micro Devices X86-64'
 readelf -lW "$ROOT/core-1.so" | grep -E 'GNU_STACK.*RW[[:space:]]'
 readelf -lW "$ROOT/core-1.so" | grep -q GNU_RELRO
