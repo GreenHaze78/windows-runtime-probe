@@ -158,39 +158,52 @@ class API:
   if after!=original:
    print('PUBLIC_DACL_RESTORE_DIFFERENCE',hex(original[2]),hex(after[2]),len(aces(original[3])),len(aces(after[3])),len(original[3]),len(after[3]),flush=True)
    raise RuntimeError('Exact security restoration not confirmed')
+def absent(p):
+ try:os.lstat(p)
+ except FileNotFoundError:return True
+ return False
+def directory_stamp(api,p):
+ # Read attributes only, never request WRITE_DAC for the profile parent.
+ h=api.open(str(p),READ_ATTRIBUTES,7,None,3,0x200000|0x02000000,None)
+ if h in (None,0,INVALID):raise OSError(C.get_last_error(),'Read direct folder identity')
+ try:
+  get_final=bind(api.k,'GetFinalPathNameByHandleW',D,H,W,D,D)
+  buf=C.create_unicode_buffer(32768);n=get_final(h,buf,len(buf),0)
+  if not 0<n<len(buf):raise OSError(C.get_last_error(),'Canonical folder path')
+  observed=buf.value
+  if observed.startswith(chr(92)*2+'?'+chr(92)):observed=observed[4:]
+  if os.path.normcase(observed)!=os.path.normcase(str(p)):
+   raise PermissionError('Direct profile folder alias differs')
+  return api.identity(h,True)
+ finally:ok(api.close(h),'Close transient read handle')
 def test(root):
  api=API();root=Path(root).absolute()
  if root.exists():raise PermissionError('Fresh synthetic root required')
  root.mkdir()
- sid=P();name='PublicConflict.'+uuid.uuid4().hex;owned=False;folder=None
+ sid=P();name='PublicFolderProof.'+uuid.uuid4().hex;owned=False;delete_called=False
  try:
-  hr=api.create(name,'Public collision probe','Generic zero capability',None,0,C.byref(sid))
-  if hr!=0 or not sid:raise OSError(hr,'Original fresh profile refused')
-  owned=True;folder=api.profile_path(sid);original=api.sid_bytes(sid)
-  duplicate=P()
-  try:
-   second=api.create(name,'Unowned collision probe','Must never adopt',None,0,C.byref(duplicate))
-   if second&0xffffffff!=0x800700b7:raise RuntimeError('Documented existing-profile conflict not observed')
-   if duplicate:raise RuntimeError('Existing profile unexpectedly returned a SID pointer')
-   if not folder.exists() or api.sid_bytes(sid)!=original:raise PermissionError('Original profile altered by collision')
-   print('PUBLIC_ATOMIC_EXISTING_PROFILE_CONFLICT_0x800700B7',flush=True)
-  finally:
-   if duplicate:api.free_sid(duplicate)
-  if api.delete(name)!=0 or folder.exists():raise RuntimeError('Original owner cleanup failed')
-  owned=False;api.free_sid(sid);sid=P()
-  hr=api.create(name,'Public new post-delete identity','Generic registration availability proof',None,0,C.byref(sid))
-  if hr!=0 or not sid:raise RuntimeError('Same name cannot be recreated')
-  owned=True
-  if api.sid_bytes(sid)!=original:raise PermissionError('Derived name SID changed')
-  folder=api.profile_path(sid)
-  if api.delete(name)!=0 or folder.exists():raise RuntimeError('Post-delete verification cleanup failed')
-  owned=False;api.free_sid(sid);sid=P()
-  print('PUBLIC_ATOMIC_PROFILE_OWNERSHIP_AND_RECREATE_PASS',flush=True)
+  hr=api.create(name,'Public folder identity probe','Generic zero capability',None,0,C.byref(sid))
+  if hr!=0 or not sid:raise OSError(hr,'Fresh synthetic profile refused')
+  owned=True;folder=api.profile_path(sid);package=folder.parent;base=package.parent
+  if folder.name.casefold()!='ac' or base.name.casefold()!='packages':raise RuntimeError('Unexpected actual profile folder shape')
+  before=tuple(directory_stamp(api,p) for p in (base,package,folder))
+  if before!=tuple(directory_stamp(api,p) for p in (base,package,folder)):raise RuntimeError('Profile folder identity changed')
+  print('PUBLIC_PROFILE_DIRECT_FOLDERS_STABLE',flush=True)
+  delete_called=True
+  hr=api.delete(name)
+  if hr!=0:raise OSError(hr,'Owned synthetic deletion outcome unknown')
+  owned=False
+  if api.free_sid(sid):raise RuntimeError('SID release unconfirmed')
+  sid=P()
+  package_absent=absent(package);folder_absent=absent(folder)
+  unchanged=directory_stamp(api,base)==before[0]
+  print('PUBLIC_DELETE_FOLDER_ABSENCE', 'package='+str(package_absent),'AC='+str(folder_absent),'parent_stable='+str(unchanged),flush=True)
+  if not (package_absent and folder_absent and unchanged):raise RuntimeError('Exact package folder absence proof not satisfied')
  finally:
-  if owned:
-   if api.delete(name)!=0 or (folder is not None and folder.exists()):raise RuntimeError('Owned profile cleanup unresolved')
+  if owned and not delete_called:
+   if api.delete(name)!=0:raise RuntimeError('Original generic profile cleanup unresolved')
   if sid:api.free_sid(sid)
- print('PUBLIC_PROFILE_CONFLICT_CLEAN_EXIT',flush=True)
+ print('PUBLIC_PROFILE_EXACT_FOLDER_WITNESS_PASS',flush=True)
 if __name__=='__main__':
  if len(sys.argv)!=2 or sys.platform!='win32' or sys.version_info[:3]!=(3,14,11):raise SystemExit('Exact authenticated native Python and fresh generic root required')
  test(sys.argv[1])
