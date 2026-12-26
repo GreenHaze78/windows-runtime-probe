@@ -20,7 +20,7 @@ jobs:
         shell: pwsh
         run: |
           if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
-          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '065b1b67d21626d2ffe6387e52b646aad80f4a429e671e82df5ec3dfee882bef') {throw 'Exact public source mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8de1c581594f711647d069890939628a3a6faf4db959ad9bf81390834c7843b9') {throw 'Exact public source mismatch'}
           & ./stage_public_acl.ps1
   arm64:
     needs: x64

@@ -7,6 +7,7 @@ P=C.c_void_p;D=C.c_uint32;B=C.c_int32;W=C.c_wchar_p;H=C.c_void_p
 INVALID=C.c_void_p(-1).value
 READ_CONTROL=0x20000;WRITE_DAC=0x40000;READ_ATTRIBUTES=0x80
 RX=0x001200a9;DACL=0x4;OWNER_GROUP_DACL=0x7;SE_FILE_OBJECT=1
+class SA(C.Structure):_fields_=[('length',D),('descriptor',P),('inherit',B)]
 class TRUSTEE(C.Structure):
  _fields_=[('multiple',P),('operation',C.c_int),('form',C.c_int),('type',C.c_int),('name',P)]
 class ACCESS(C.Structure):
@@ -36,6 +37,12 @@ class API:
   self.a=C.WinDLL('advapi32',winmode=0x800,use_last_error=True)
   self.u=C.WinDLL('userenv',winmode=0x800,use_last_error=True)
   self.open=bind(self.k,'CreateFileW',H,W,D,D,P,D,D,H)
+  self.make_dir=bind(self.k,'CreateDirectoryW',B,W,C.POINTER(SA))
+  self.write_file=bind(self.k,'WriteFile',B,H,P,D,C.POINTER(D),P)
+  self.current=bind(self.k,'GetCurrentProcess',H)
+  self.open_token=bind(self.a,'OpenProcessToken',B,H,D,C.POINTER(H))
+  self.token_info=bind(self.a,'GetTokenInformation',B,H,C.c_int,P,D,C.POINTER(D))
+  self.sddl=bind(self.a,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),P)
   self.info=bind(self.k,'GetFileInformationByHandle',B,H,C.POINTER(FI))
   self.close=bind(self.k,'CloseHandle',B,H);self.free=bind(self.k,'LocalFree',P,P)
   self.get=bind(self.a,'GetSecurityInfo',D,H,C.c_int,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
@@ -57,6 +64,32 @@ class API:
   ok(self.valid_sid(p),'Invalid SID');n=self.length(p)
   if not 8<=n<=68:raise ValueError('Unexpected SID length')
   return C.string_at(p,n)
+ def create_fresh_protected_objects(self,directory,file):
+  token=H();sd=P();sid_text=P()
+  ok(self.open_token(self.current(),8,C.byref(token)),'Current token query')
+  try:
+   size=D();self.token_info(token,1,None,0,C.byref(size))
+   if not 8<=size.value<=4096:raise ValueError('Current token user extent')
+   data=C.create_string_buffer(size.value)
+   ok(self.token_info(token,1,data,size.value,C.byref(size)),'Actual current token user')
+   ok(self.sid_text(P.from_buffer(data).value,C.byref(sid_text)),'Current user SID')
+   user=C.wstring_at(sid_text)
+   # Explicit protected DACL at NEW object creation only. Current owner,
+   # SYSTEM and Administrators retained; no grants to existing paths.
+   ok(self.sddl('D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;'+user+')',1,C.byref(sd),None),'Fresh protected security descriptor')
+   sa=SA(C.sizeof(SA),sd,False)
+   ok(self.make_dir(str(directory),C.byref(sa)),'Create fresh protected directory')
+   f=self.open(str(file),0x40000000,0,C.byref(sa),1,0x80,None)
+   if f in (None,0,INVALID):raise OSError(C.get_last_error(),'Create fresh protected file')
+   try:
+    raw=b'generic synthetic sentinel';written=D()
+    ok(self.write_file(f,C.create_string_buffer(raw),len(raw),C.byref(written),None),'Write generic sentinel')
+    if written.value!=len(raw):raise RuntimeError('Short sentinel write')
+   finally:ok(self.close(f),'Close initialized file')
+  finally:
+   if sd and self.free(sd):raise RuntimeError('Security descriptor release failed')
+   if sid_text and self.free(sid_text):raise RuntimeError('SID text release failed')
+   if token:ok(self.close(token),'Close token')
  def profile_path(self,sid):
   sp=P();folder=P()
   ok(self.sid_text(sid,C.byref(sp)),'SID string')
@@ -94,9 +127,9 @@ class API:
   if len(raw)<8:raise ValueError('Bad original ACL')
   buf=C.create_string_buffer(raw,len(raw))
   ok(self.valid_acl(buf),'Invalid replacement ACL')
-  rc(self.set(h,SE_FILE_OBJECT,DACL,None,None,buf,None),'Set exact DACL only')
+  rc(self.set(h,SE_FILE_OBJECT,DACL|0x80000000,None,None,buf,None),'Set exact protected DACL only')
  def grant_rx(self,h,sid,original):
-  if self.snapshot(h)!=original:raise PermissionError('Prior security descriptor changed')
+  if not original[2]&0x1000 or self.snapshot(h)!=original:raise PermissionError('Fresh originally protected ACL required')
   raw=original[3];sidbytes=self.sid_bytes(sid)
   if sidbytes in raw:raise PermissionError('Fresh SID unexpectedly present in existing ACL')
   old=C.create_string_buffer(raw,len(raw));new=P();ent=ACCESS(RX,1,0,TRUSTEE(None,0,0,0,sid))
@@ -112,26 +145,32 @@ class API:
    if rr!=base:raise PermissionError('Existing ACE order or contents changed')
    self.set_acl(h,replacement)
    after=self.snapshot(h)
-   if after[:3]!=original[:3] or aces(after[3])!=aces(replacement):raise PermissionError('Actual DACL/owner/control readback differs')
+   if after[:3]!=original[:3] or aces(after[3])!=aces(replacement):
+    print('PUBLIC_DACL_GRANT_DIFFERENCE',hex(original[2]),hex(after[2]),len(aces(raw)),len(aces(after[3])),flush=True)
+    raise PermissionError('Actual DACL/owner/control readback differs')
    return after
   finally:
    if new and self.free(new):raise RuntimeError('Merged ACL release failed')
  def restore(self,h,original):
   if self.snapshot(h)==original:return
   self.set_acl(h,original[3])
-  if self.snapshot(h)!=original:raise RuntimeError('Exact security restoration not confirmed')
+  after=self.snapshot(h)
+  if after!=original:
+   print('PUBLIC_DACL_RESTORE_DIFFERENCE',hex(original[2]),hex(after[2]),len(aces(original[3])),len(aces(after[3])),len(original[3]),len(after[3]),flush=True)
+   raise RuntimeError('Exact security restoration not confirmed')
 def test(root):
  api=API()
  root=Path(root).absolute()
  if root.exists():raise PermissionError('Fresh synthetic directory required')
  root.mkdir()
- directory=root/'dedicated';directory.mkdir();file=directory/'synthetic.txt';file.write_bytes(b'generic synthetic sentinel')
+ directory=root/'dedicated';file=directory/'synthetic.txt';api.create_fresh_protected_objects(directory,file)
  # The directory and child are both owned by the fresh disposable test.
  # Test noninherited directory grant does not change the existing child.
  profiles=[];handles=[];sid=P();name='PublicAclRestore.'+uuid.uuid4().hex;folder=None;changed=[]
  try:
   for p,d in ((directory,True),(file,False)):
-   h,identity=api.open_direct(p,d);handles.append((h,identity,d,api.snapshot(h)))
+   h,identity=api.open_direct(p,d);initial=api.snapshot(h);handles.append((h,identity,d,initial))
+   if not initial[2]&0x1000:raise PermissionError('Fresh object DACL not independently protected')
   for i in (0,1):
    hr=api.create(name,'Public synthetic ACL restoration probe','Temporary no-capabilities test',None,0,C.byref(sid))
    if hr!=0 or not sid:raise OSError(hr,'Fresh zero-capability profile creation')
