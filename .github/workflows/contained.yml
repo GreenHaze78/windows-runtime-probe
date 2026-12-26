@@ -1,7 +1,7 @@
-name: Public ARM64 Phi-4 held-out explanatory reasoning
+name: Public ARM64 Phi-4 fresh paired prompt validation
 on:
   push:
-    branches: [public-phi4-explanation-holdout-arm64]
+    branches: [public-phi4-fresh-paired-verification-arm64]
 permissions:
   contents: read
 concurrency:
@@ -16,11 +16,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Fresh generic reasoning, uncertainty and troubleshooting evaluation under unchanged containment
+      - name: Independent unseen paired questions, unchanged native containment
         shell: pwsh
         env:
           PROBE_ARCH: arm64
         run: |
           if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e8e3fc8c0a7e9559ea037c7c649a3c526743c31f3294d5ec9e56cdc75bcb89f5') {throw 'Exact generic worker differs'}
-          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd57c339a7d884f915baa7035e9fe180f57d772488e103f1b9015a53c2df977e0') {throw 'Exact generic prompts differ'}
+          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'b2c319f954640960877e98de5b577a5025a2bb6431653387353cdd2f30e38511') {throw 'Exact generic prompts differ'}
           & ./stage-contained.ps1
