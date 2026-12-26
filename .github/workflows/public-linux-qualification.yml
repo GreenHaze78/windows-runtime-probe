@@ -42,7 +42,7 @@ jobs:
           02b45c54a633e1b31381b139a263f26366a6ac474aa69f39c192e40657a0f7a8  public-attestations/thinc.sigstore.json
           ff2bb9e8e0d1f68962a71d0a7a5c9a6c26c1972cceefa09adf753cfc2525b8f2  public-attestations/wrapt.sigstore.json
           a2fb0131324d6b4e4e0bb9504589fc16dc233a3903573f21331e3fd156eb2a0a  public-pins.json
-          a5537360e495b3a39ccba7970f7741b7383a049125031a25060d73bfe490d5c6  public_kernel_offline_exec.py
+          6a14592f52eba682cabceb359efab0f7df49ed0f07125f201c086d6f8819cb9f  public_kernel_offline_exec.py
           f91bff4cfcc947009e8b64f7f2ca74ae00e747eecf6ced7ce882b425a3710034  public_linux_core_demo.py
           fda6e773607c17d3f3ad8244a8904c854c0c5df34cce6842d39881933cc27d08  public_linux_source_fetch.py
           7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78  stage_crates.py

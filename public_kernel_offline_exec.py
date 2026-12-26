@@ -23,8 +23,8 @@ for name in os.listdir('/proc/self/fd'):
  if fd>2:
   try:os.close(fd)
   except OSError:pass
-deny=('socket','connect','bind','listen','accept','accept4','sendto','sendmmsg','recvfrom','recvmmsg','io_uring_setup','io_uring_enter','io_uring_register','pidfd_getfd','ptrace','process_vm_readv','process_vm_writev')
-if not build:deny+=('socketpair','sendmsg','recvmsg')
+deny=('socket','connect','bind','listen','accept','accept4','sendto','sendmmsg','recvmmsg','io_uring_setup','io_uring_enter','io_uring_register','pidfd_getfd','ptrace','process_vm_readv','process_vm_writev')
+if not build:deny+=('socketpair','sendmsg','recvmsg','recvfrom')
 p=s.seccomp_init(0x7fff0000)
 if not p:raise RuntimeError('seccomp unavailable')
 def num(n):
@@ -40,6 +40,12 @@ try:
   for arg,val in ((0,int(socket.AF_UNIX)),(1,int(socket.SOCK_SEQPACKET)|int(socket.SOCK_CLOEXEC)),(2,0)):
    cmp=CMP(arg,1,val,0)
    if s.seccomp_rule_add_array(p,0x00050000|1,num('socketpair'),1,C.byref(cmp))!=0:raise RuntimeError('Pair restriction refused')
+  # Rust Socket::read uses libc recv; Linux implements recv with
+  # recvfrom(..., NULL, NULL). Require both address arguments NULL.
+  # No new or inherited connected external socket exists.
+  for arg in (4,5):
+   cmp=CMP(arg,1,0,0)
+   if s.seccomp_rule_add_array(p,0x00050000|1,num('recvfrom'),1,C.byref(cmp))!=0:raise RuntimeError('Anonymous recv restriction refused')
  if s.seccomp_load(p)!=0:raise RuntimeError('Kernel filter failed')
 finally:s.seccomp_release(p)
 for family in (socket.AF_INET,socket.AF_INET6,socket.AF_UNIX):
@@ -55,6 +61,12 @@ if build:
  try:
   os.write(a.fileno(),b'local');assert os.read(b.fileno(),5)==b'local'
   a.sendmsg([b'x']);assert b.recvmsg(1)[0]==b'x'
+  os.write(a.fileno(),b'r');assert b.recv(1)==b'r'
+  os.write(a.fileno(),b'v')
+  try:b.recvfrom(1)
+  except PermissionError:pass
+  else:raise RuntimeError('Address-returning recvfrom unexpectedly allowed')
+  assert b.recv(1)==b'v'
   for f in (lambda:a.bind('/tmp/public-build-never-bind'),lambda:a.connect('/tmp/public-build-never-connect')):
    try:f()
    except PermissionError:pass
