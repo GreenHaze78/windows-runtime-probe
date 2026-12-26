@@ -64,7 +64,7 @@ class API:
   ok(self.valid_sid(p),'Invalid SID');n=self.length(p)
   if not 8<=n<=68:raise ValueError('Unexpected SID length')
   return C.string_at(p,n)
- def create_fresh_protected_objects(self,directory,file):
+ def create_fresh_protected_objects(self,directory,file,raw):
   token=H();sd=P();sid_text=P()
   ok(self.open_token(self.current(),8,C.byref(token)),'Current token query')
   try:
@@ -82,7 +82,7 @@ class API:
    f=self.open(str(file),0x40000000,0,C.byref(sa),1,0x80,None)
    if f in (None,0,INVALID):raise OSError(C.get_last_error(),'Create fresh protected file')
    try:
-    raw=b'generic synthetic sentinel';written=D()
+    written=D()
     ok(self.write_file(f,C.create_string_buffer(raw),len(raw),C.byref(written),None),'Write generic sentinel')
     if written.value!=len(raw):raise RuntimeError('Short sentinel write')
    finally:ok(self.close(f),'Close initialized file')
@@ -159,75 +159,79 @@ class API:
    print('PUBLIC_DACL_RESTORE_DIFFERENCE',hex(original[2]),hex(after[2]),len(aces(original[3])),len(aces(after[3])),len(original[3]),len(after[3]),flush=True)
    raise RuntimeError('Exact security restoration not confirmed')
 def test(root):
- api=API()
- root=Path(root).absolute()
+ api=API();root=Path(root).absolute()
  if root.exists():raise PermissionError('Fresh synthetic directory required')
  root.mkdir()
- directory=root/'dedicated';file=directory/'synthetic.txt';api.create_fresh_protected_objects(directory,file)
- # The directory and child are both owned by the fresh disposable test.
- # Test noninherited directory grant does not change the existing child.
- profiles=[];handles=[];sid=P();name='PublicAclRestore.'+uuid.uuid4().hex;folder=None;changed=[]
+ # Four real fresh profile names and overlapping app-local read/execute
+ # paths. No existing path, confidential code or persistent grant.
+ pairs=[]
+ for i in range(3):
+  d=root/f'unit-{i}';f=d/'synthetic.txt';raw=(f'public distinct generic object {i}\n'.encode())*(i+1);api.create_fresh_protected_objects(d,f,raw)
+  if f.read_bytes()!=raw:raise PermissionError('Actual fresh protected file bytes differ')
+  pairs.extend(((d,True),(f,False)))
+ handles=[];profiles=[];changed=[]
  try:
-  for p,d in ((directory,True),(file,False)):
-   h,identity=api.open_direct(p,d);initial=api.snapshot(h)
-   # Only on the NEW explicitly protected synthetic object, establish the
-   # Windows-normalized baseline before any temporary SID/ACL lease. v2
-   # showed SetSecurityInfo adds SE_DACL_AUTO_INHERITED even on protected
-   # new objects. No pre-existing file is eligible for this operation.
-   if not initial[2]&0x1000:raise PermissionError('Fresh object DACL not independently protected')
+  for p,d in pairs:
+   h,identity=api.open_direct(p,d)
    try:
-    api.set_acl(h,initial[3]);baseline=api.snapshot(h)
-    if (baseline[:2]!=initial[:2] or baseline[3]!=initial[3] or
-        baseline[2]!=(initial[2]|0x400) or not baseline[2]&0x1000):
-     raise PermissionError('Fresh normalized baseline changed security behavior')
-   except BaseException:
-    ok(api.close(h),'Close refused fresh normalized object');raise
+    first=api.snapshot(h)
+    if not first[2]&0x1000:raise PermissionError('Fresh protected baseline required')
+    api.set_acl(h,first[3]);baseline=api.snapshot(h)
+    if baseline[:2]!=first[:2] or baseline[3]!=first[3] or baseline[2]!=(first[2]|0x400):raise PermissionError('Fresh normalization changed semantics')
+   except BaseException:ok(api.close(h),'Close refused handle');raise
    handles.append((h,identity,d,baseline))
-   print('PUBLIC_FRESH_PROTECTED_BASELINE_NORMALIZED',hex(initial[2]),hex(baseline[2]),flush=True)
-  for i in (0,1):
-   hr=api.create(name,'Public synthetic ACL restoration probe','Temporary no-capabilities test',None,0,C.byref(sid))
-   if hr!=0 or not sid:raise OSError(hr,'Fresh zero-capability profile creation')
-   profiles.append(name)
+  for i in range(4):
+   name='PublicAclMulti.'+uuid.uuid4().hex;sid=P()
+   hr=api.create(name,'Public synthetic multi ACL','Temporary no-capabilities generic test',None,0,C.byref(sid))
+   if hr!=0 or not sid:raise OSError(hr,'Fresh no-capability profile create')
+   profiles.append((name,sid,None))
    derived=P()
    try:
-    if api.derive(name,C.byref(derived))!=0 or not derived or not api.equal_sid(sid,derived):raise PermissionError('Created profile SID mismatch')
+    if api.derive(name,C.byref(derived))!=0 or not derived or not api.equal_sid(sid,derived):raise PermissionError('Profile SID mismatch')
    finally:
     if derived:api.free_sid(derived)
-   folder=api.profile_path(sid)
-   if i==0:
-    dh,di,dd,ds=handles[0];fh,fi,fd,fs=handles[1]
-    changed.append((dh,ds));api.grant_rx(dh,sid,ds)
-    if api.snapshot(fh)!=fs:raise PermissionError('Noninheritable directory grant changed child DACL')
-    changed.append((fh,fs));api.grant_rx(fh,sid,fs)
-    for h,identity,d,original in reversed(handles):
-     if api.identity(h,d)!=identity:raise PermissionError('Exact handle identity changed')
-     api.restore(h,original)
-    changed.clear()
-    print('PUBLIC_EXACT_FILE_AND_DIRECTORY_DACL_RESTORATION_PASS',flush=True)
-   if api.delete(name)!=0:raise RuntimeError('Temporary profile deletion failed')
-   profiles.pop()
-   if folder.exists():raise RuntimeError('Profile directory still exists after deletion')
-   api.free_sid(sid);sid=P()
-  print('PUBLIC_PROFILE_DELETE_AND_RECREATE_VERIFIED',flush=True)
+   profiles[-1]=(name,sid,api.profile_path(sid))
+  scopes=((0,1,2,3),(0,2),(1,3),(1,),(),())
+  def rollback():
+   for ix in reversed(changed):
+    h,identity,d,baseline=handles[ix]
+    if api.identity(h,d)!=identity:raise PermissionError('Direct handle identity changed')
+    api.restore(h,baseline)
+   changed.clear()
+   for h,identity,d,baseline in handles:
+    if api.identity(h,d)!=identity or api.snapshot(h)!=baseline:raise PermissionError('Independent exact restore mismatch')
+  for stop in (True,False):
+   granted=0
+   try:
+    for ix,(h,identity,d,baseline) in enumerate(handles):
+     if api.snapshot(h)!=baseline:raise PermissionError('Baseline changed')
+     if not scopes[ix]:continue
+     changed.append(ix);expected=baseline
+     for j in scopes[ix]:
+      expected=api.grant_rx(h,profiles[j][1],expected);granted+=1
+     # Multiple non-inherited grants may never alter other object ACLs.
+     for oi,(oh,_,_,ob) in enumerate(handles):
+      if oi not in changed and api.snapshot(oh)!=ob:raise PermissionError('Independent untouched object changed')
+     if stop and ix==1:break
+   finally:rollback()
+   if granted!=(6 if stop else 9):raise RuntimeError('Expected overlapping grant count differs')
+   print('PUBLIC_EXACT_MULTI_ACL_ROLLBACK',stop,granted,flush=True)
+  print('PUBLIC_EXACT_MULTI_PROFILE_GRANT_AND_RESTORE_PASS',flush=True)
  finally:
-  # Even on a failed grant/readback, restore all held exact original DACLs.
-  errors=[]
-  for h,identity,d,original in reversed(handles):
+  failures=[]
+  for h,identity,d,baseline in reversed(handles):
    try:
-    if api.identity(h,d)!=identity:raise PermissionError('Security handle identity changed')
-    api.restore(h,original)
-   except BaseException as e:errors.append(type(e).__name__+': restoration failed')
-  for h,_,_,_ in reversed(handles):
-   try:ok(api.close(h),'Close synthetic security handle')
-   except BaseException:errors.append('security handle close failed')
-  for n in profiles:
+    if api.identity(h,d)!=identity:raise RuntimeError('Identity changed')
+    api.restore(h,baseline);ok(api.close(h),'Close exact handle')
+   except BaseException:failures.append('ACL restoration/handle close')
+  # Only created names are eligible; no pre-existing named profile adopted.
+  for name,sid,folder in reversed(profiles):
    try:
-    if api.delete(n)!=0:raise RuntimeError('Profile cleanup failed')
-    if folder and folder.exists():raise RuntimeError('Profile directory remains')
-   except BaseException:errors.append('profile cleanup failed')
-  if sid:api.free_sid(sid)
-  if errors:raise RuntimeError('; '.join(errors))
- print('PUBLIC_EXACT_ACL_TRANSACTION_EXIT_CLEAN',flush=True)
+    if api.delete(name)!=0 or (folder is not None and folder.exists()):raise RuntimeError('Profile deletion failed')
+    api.free_sid(sid)
+   except BaseException:failures.append('Profile cleanup')
+  if failures:raise RuntimeError('; '.join(failures))
+ print('PUBLIC_EXACT_FOUR_PROFILE_CLEAN_EXIT',flush=True)
 if __name__=='__main__':
  if len(sys.argv)!=2 or sys.platform!='win32' or sys.version_info[:3]!=(3,14,11):raise SystemExit('Exact authenticated native Python and explicit fresh synthetic root required')
  test(sys.argv[1])
