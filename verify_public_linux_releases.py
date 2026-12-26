@@ -49,7 +49,7 @@ def main(root):
  gh=shutil.which('gh')
  if gh not in ('/usr/bin/gh','/usr/local/bin/gh') or not Path(gh).is_file():raise ValueError('Existing GitHub CLI absent')
  run([gh,'--version'])
- run([gh,'release','verify-asset',pins['cosign']['version'],cos,'--repo','sigstore/cosign'])
+ run([gh,'release','verify-asset','v'+pins['cosign']['version'],cos,'--repo','sigstore/cosign'])
  os.chmod(cos,0o500);home=root/'verifier-home';home.mkdir()
  env={'PATH':'/usr/bin:/bin','HOME':str(home),'LANG':'C.UTF-8'}
  run([cos,'version'],env=env)

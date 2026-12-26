@@ -46,7 +46,7 @@ jobs:
           f91bff4cfcc947009e8b64f7f2ca74ae00e747eecf6ced7ce882b425a3710034  public_linux_core_demo.py
           25ebeee84d215bac0f7fd7f621606356089fe0e1a4364795b6cc553a247ad43b  public_linux_source_fetch.py
           7a996b8894b051fc2421a45e8fb35413fe9361a8536c45e7ef5ea4640780dc78  stage_crates.py
-          2ac5435ba5ace8b2a3e6e9c2bc095d3dad54aabc42369269e080c5b2842cab28  verify_public_linux_releases.py
+          38a83c2eaf889bc325ab473690c7ac8473d0ec12907b2ed8e91cee38026517c3  verify_public_linux_releases.py
           PINS
       - name: Check standard public runner resources before staging
         shell: bash
