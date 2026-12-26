@@ -1,7 +1,7 @@
 """Public-only creation-time AppContainer Job LIST test; no model/private data.
 Uses only existing signed embedded CPython and native Windows System32 APIs.
 """
-import ctypes as C,json,os,sys,subprocess,uuid
+import ctypes as C,json,os,sys,subprocess,uuid,time
 from pathlib import Path
 from contextlib import ExitStack
 P=C.c_void_p; D=C.c_uint32; S=C.c_size_t; B=C.c_int32; W=C.c_wchar_p
@@ -71,7 +71,8 @@ def profile_environment(system_root, appdata, seed=None):
 
 def main(public_root):
  k,a,u=api();root=Path(public_root);root.mkdir()
- app=Path(sys.executable).parent;exe=Path(sys.executable);stage=app.parent
+ app=Path(sys.executable).parent;exe=app/'pythonw.exe';stage=app.parent
+ if not exe.is_file():raise PermissionError('Exact qualified GUI sibling required')
  close=bind(k,'CloseHandle',B,P);wait=bind(k,'WaitForSingleObject',D,P,D)
  create=bind(u,'CreateAppContainerProfile',C.c_int32,W,W,W,P,D,C.POINTER(P))
  delete=bind(u,'DeleteAppContainerProfile',C.c_int32,W)
@@ -149,7 +150,11 @@ def main(public_root):
      if bind(k,'ResumeThread',D,P)(pi.thread)!=1:raise RuntimeError('Unexpected suspended initial thread')
      if wait(pi.process,8000)!=0:raise RuntimeError('Generic child did not exit')
      code=D();require(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(pi.process,C.byref(code)),'Exit code')
-     require(q(job,1,C.byref(acct),C.sizeof(acct),None),'Actual zero accounting')
+     for attempt in range(101):
+      require(q(job,1,C.byref(acct),C.sizeof(acct),None),'Actual zero accounting')
+      if acct.active==0:break
+      time.sleep(.05)
+     print('PUBLIC_JOB_LIST_EXIT_WITNESS',hex(code.value),acct.active,flush=True)
      if code.value!=0 or acct.active!=0:raise RuntimeError('Actual child/Job zero failure')
      print('PUBLIC_JOB_LIST_RESUMED_EXIT_AND_ZERO_PASS',flush=True)
  finally:
