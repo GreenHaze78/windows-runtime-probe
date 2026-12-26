@@ -211,7 +211,7 @@ def main(root, arch, prompt, sections, print, identity_check):
             if device.lower() != 'cpu':
                 raise RuntimeError('CPU provider required, got '+device)
             tok = create('OgaCreateTokenizer','OgaDestroyTokenizer',(P,model))
-            if type(prompt) is not list or len(prompt)!=2 or any(type(p) is not list or not 1<=len(p)<=3 or any(type(m) is not dict or set(m)!={'role','content'} or m['role'] not in ('system','user','assistant') or type(m['content']) is not str or not 0<len(m['content'])<=3200 for m in p) for p in prompt):
+            if type(prompt) is not list or len(prompt)!=8 or any(type(p) is not list or not 1<=len(p)<=3 or any(type(m) is not dict or set(m)!={'role','content'} or m['role'] not in ('system','user','assistant') or type(m['content']) is not str or not 0<len(m['content'])<=3200 for m in p) for p in prompt):
                 raise RuntimeError('Unexpected bounded public test prompts')
             prompts=tuple(prompt)
             base_handles=len(cleanup)
