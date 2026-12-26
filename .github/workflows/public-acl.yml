@@ -1,7 +1,7 @@
-name: Public Windows exact multi-profile protected candidate ACL lifecycle
+name: Public Windows fresh nested protected create and retained read ACL lease
 on:
   push:
-    branches: [public-acl-multiple-profiles]
+    branches: [public-fresh-nested-protected-stage]
 permissions:
   contents: read
 concurrency:
@@ -20,7 +20,7 @@ jobs:
         shell: pwsh
         run: |
           if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
-          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f41838b3aaef288725b6c9d127fa8014113f1a2c76ee5e9c85cc9250bc507af0') {throw 'Exact public source mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '00dc7c2df472f82d1bac855c3ab05111d13bd0ac63ec2b7edfd0f0a570e9bf0d') {throw 'Exact public source mismatch'}
           & ./stage_public_acl.ps1
   arm64:
     needs: x64
@@ -35,5 +35,5 @@ jobs:
         shell: pwsh
         run: |
           if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
-          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f41838b3aaef288725b6c9d127fa8014113f1a2c76ee5e9c85cc9250bc507af0') {throw 'Exact public source mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '00dc7c2df472f82d1bac855c3ab05111d13bd0ac63ec2b7edfd0f0a570e9bf0d') {throw 'Exact public source mismatch'}
           & ./stage_public_acl.ps1
