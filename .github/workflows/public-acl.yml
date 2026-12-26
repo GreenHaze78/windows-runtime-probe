@@ -1,0 +1,39 @@
+name: Public Windows exact ACL restoration and profile lifecycle
+on:
+  push:
+    branches: [public-acl-restoration]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact synthetic profile and reversible DACL proof
+        shell: pwsh
+        run: |
+          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '065b1b67d21626d2ffe6387e52b646aad80f4a429e671e82df5ec3dfee882bef') {throw 'Exact public source mismatch'}
+          & ./stage_public_acl.ps1
+  arm64:
+    needs: x64
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact synthetic profile and reversible DACL proof on ARM64
+        shell: pwsh
+        run: |
+          if ((Get-FileHash -LiteralPath ./stage_public_acl.ps1 -Algorithm SHA256).Hash.ToLowerInvariant() -ne '129c161c48ab45a4d1b93a2c3be6774ccef57a1f0a6b71923297309517251972') {throw 'Exact public harness mismatch'}
+          if ((Get-FileHash -LiteralPath ./public_acl_lease.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '065b1b67d21626d2ffe6387e52b646aad80f4a429e671e82df5ec3dfee882bef') {throw 'Exact public source mismatch'}
+          & ./stage_public_acl.ps1
