@@ -1,196 +1,161 @@
-"""Generic public Windows disposable AppContainer DACL restoration proof.
-Never use on existing application/user data. No policy changes or elevation.
-One fresh synthetic file/directory, one freshly created zero-cap profile."""
-import ctypes as C,os,sys,struct,json,uuid
+"""Public-only creation-time AppContainer Job LIST test; no model/private data.
+Uses only existing signed embedded CPython and native Windows System32 APIs.
+"""
+import ctypes as C,json,os,sys,subprocess,uuid
 from pathlib import Path
-P=C.c_void_p;D=C.c_uint32;B=C.c_int32;W=C.c_wchar_p;H=C.c_void_p
-INVALID=C.c_void_p(-1).value
-READ_CONTROL=0x20000;WRITE_DAC=0x40000;READ_ATTRIBUTES=0x80
-RX=0x001200a9;DACL=0x4;OWNER_GROUP_DACL=0x7;SE_FILE_OBJECT=1
-class SA(C.Structure):_fields_=[('length',D),('descriptor',P),('inherit',B)]
-class TRUSTEE(C.Structure):
- _fields_=[('multiple',P),('operation',C.c_int),('form',C.c_int),('type',C.c_int),('name',P)]
-class ACCESS(C.Structure):
- _fields_=[('mask',D),('mode',C.c_int),('inherit',D),('trustee',TRUSTEE)]
-class FILETIME(C.Structure):_fields_=[('low',D),('high',D)]
-class FI(C.Structure):
- _fields_=[('attrs',D),('created',FILETIME),('accessed',FILETIME),('written',FILETIME),('serial',D),('sizehi',D),('sizelo',D),('links',D),('indexhi',D),('indexlo',D)]
-def bind(lib,n,ret,*args):
- f=getattr(lib,n);f.restype=ret;f.argtypes=args;return f
-def ok(v,n):
- if not v:raise OSError(C.get_last_error(),n)
-def rc(v,n):
- if v!=0:raise OSError(int(v),n)
-def aces(raw):
- if len(raw)<8 or struct.unpack_from('<H',raw,2)[0]!=len(raw):raise ValueError('Unexpected ACL extent')
- n=struct.unpack_from('<H',raw,4)[0];pos=8;rows=[]
- for i in range(n):
-  if pos+4>len(raw):raise ValueError('ACE header truncated')
-  size=struct.unpack_from('<H',raw,pos+2)[0]
-  if size<4 or pos+size>len(raw):raise ValueError('ACE invalid extent')
-  rows.append(raw[pos:pos+size]);pos+=size
- return rows
-class API:
- def __init__(self):
-  if sys.platform!='win32':raise OSError('Native Windows required')
-  self.k=C.WinDLL('kernel32',winmode=0x800,use_last_error=True)
-  self.a=C.WinDLL('advapi32',winmode=0x800,use_last_error=True)
-  self.u=C.WinDLL('userenv',winmode=0x800,use_last_error=True)
-  self.open=bind(self.k,'CreateFileW',H,W,D,D,P,D,D,H)
-  self.make_dir=bind(self.k,'CreateDirectoryW',B,W,C.POINTER(SA))
-  self.write_file=bind(self.k,'WriteFile',B,H,P,D,C.POINTER(D),P)
-  self.current=bind(self.k,'GetCurrentProcess',H)
-  self.open_token=bind(self.a,'OpenProcessToken',B,H,D,C.POINTER(H))
-  self.token_info=bind(self.a,'GetTokenInformation',B,H,C.c_int,P,D,C.POINTER(D))
-  self.sddl=bind(self.a,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),P)
-  self.info=bind(self.k,'GetFileInformationByHandle',B,H,C.POINTER(FI))
-  self.close=bind(self.k,'CloseHandle',B,H);self.free=bind(self.k,'LocalFree',P,P)
-  self.get=bind(self.a,'GetSecurityInfo',D,H,C.c_int,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
-  self.set=bind(self.a,'SetSecurityInfo',D,H,C.c_int,D,P,P,P,P)
-  self.length=bind(self.a,'GetLengthSid',D,P)
-  self.valid_sid=bind(self.a,'IsValidSid',B,P)
-  self.valid_acl=bind(self.a,'IsValidAcl',B,P)
-  self.control=bind(self.a,'GetSecurityDescriptorControl',B,P,C.POINTER(C.c_ushort),C.POINTER(D))
-  self.entries=bind(self.a,'SetEntriesInAclW',D,D,C.POINTER(ACCESS),P,C.POINTER(P))
-  self.create=bind(self.u,'CreateAppContainerProfile',C.c_int32,W,W,W,P,D,C.POINTER(P))
-  self.delete=bind(self.u,'DeleteAppContainerProfile',C.c_int32,W)
-  self.derive=bind(self.u,'DeriveAppContainerSidFromAppContainerName',C.c_int32,W,C.POINTER(P))
-  self.free_sid=bind(self.a,'FreeSid',P,P);self.equal_sid=bind(self.a,'EqualSid',B,P,P)
-  self.sid_text=bind(self.a,'ConvertSidToStringSidW',B,P,C.POINTER(P))
-  self.folder=bind(self.u,'GetAppContainerFolderPath',C.c_int32,W,C.POINTER(P))
-  self.ole=C.WinDLL('ole32',winmode=0x800,use_last_error=True)
-  self.co_free=bind(self.ole,'CoTaskMemFree',None,P)
- def sid_bytes(self,p):
-  ok(self.valid_sid(p),'Invalid SID');n=self.length(p)
-  if not 8<=n<=68:raise ValueError('Unexpected SID length')
-  return C.string_at(p,n)
- def create_fresh_protected_objects(self,directory,file):
-  token=H();sd=P();sid_text=P()
-  ok(self.open_token(self.current(),8,C.byref(token)),'Current token query')
-  try:
-   size=D();self.token_info(token,1,None,0,C.byref(size))
-   if not 8<=size.value<=4096:raise ValueError('Current token user extent')
-   data=C.create_string_buffer(size.value)
-   ok(self.token_info(token,1,data,size.value,C.byref(size)),'Actual current token user')
-   ok(self.sid_text(P.from_buffer(data).value,C.byref(sid_text)),'Current user SID')
-   user=C.wstring_at(sid_text)
-   # Explicit protected DACL at NEW object creation only. Current owner,
-   # SYSTEM and Administrators retained; no grants to existing paths.
-   ok(self.sddl('D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;'+user+')',1,C.byref(sd),None),'Fresh protected security descriptor')
-   sa=SA(C.sizeof(SA),sd,False)
-   ok(self.make_dir(str(directory),C.byref(sa)),'Create fresh protected directory')
-   f=self.open(str(file),0x40000000,0,C.byref(sa),1,0x80,None)
-   if f in (None,0,INVALID):raise OSError(C.get_last_error(),'Create fresh protected file')
-   try:
-    raw=b'generic synthetic sentinel';written=D()
-    ok(self.write_file(f,C.create_string_buffer(raw),len(raw),C.byref(written),None),'Write generic sentinel')
-    if written.value!=len(raw):raise RuntimeError('Short sentinel write')
-   finally:ok(self.close(f),'Close initialized file')
-  finally:
-   if sd and self.free(sd):raise RuntimeError('Security descriptor release failed')
-   if sid_text and self.free(sid_text):raise RuntimeError('SID text release failed')
-   if token:ok(self.close(token),'Close token')
- def profile_path(self,sid):
-  sp=P();folder=P()
-  ok(self.sid_text(sid,C.byref(sp)),'SID string')
-  try:
-   hr=self.folder(C.wstring_at(sp),C.byref(folder))
-   if hr!=0 or not folder:raise OSError(hr,'Profile folder path')
-   return Path(C.wstring_at(folder))
-  finally:
-   if folder:self.co_free(folder)
-   if sp and self.free(sp):raise RuntimeError('SID string release failed')
- def identity(self,h,directory):
-  i=FI();ok(self.info(h,C.byref(i)),'File identity')
-  if bool(i.attrs&0x10)!=directory or i.attrs&0x400 or (not directory and i.links!=1):raise PermissionError('Unexpected/reparse/hardlinked object')
-  return (i.serial,i.indexhi,i.indexlo)
- def open_direct(self,p,directory):
-  h=self.open(str(p),READ_CONTROL|WRITE_DAC|READ_ATTRIBUTES,1,None,3,0x200000|0x02000000,None)
-  if h in (None,0,INVALID):raise OSError(C.get_last_error(),'Open exact synthetic security handle')
-  try:return h,self.identity(h,directory)
-  except BaseException:ok(self.close(h),'Close failed identity');raise
- def snapshot(self,h):
-  owner=P();group=P();acl=P();sd=P()
-  rc(self.get(h,SE_FILE_OBJECT,OWNER_GROUP_DACL,C.byref(owner),C.byref(group),C.byref(acl),None,C.byref(sd)),'Read exact security descriptor')
-  try:
-   if not sd or not acl:raise PermissionError('Absent/null DACL refused')
-   ok(self.valid_acl(acl),'Invalid DACL')
-   ct=C.c_ushort();rev=D();ok(self.control(sd,C.byref(ct),C.byref(rev)),'Descriptor control')
-   if not ct.value&4 or ct.value&8:raise PermissionError('Absent/defaulted DACL refused')
-   size=struct.unpack('<H',C.string_at(acl.value+2,2))[0]
-   if not 8<=size<=65535:raise ValueError('ACL size')
-   raw=C.string_at(acl,size);aces(raw)
-   return (self.sid_bytes(owner),self.sid_bytes(group),ct.value&0x150c,raw)
-  finally:
-   if sd and self.free(sd):raise RuntimeError('SD release failed')
- def set_acl(self,h,raw):
-  if len(raw)<8:raise ValueError('Bad original ACL')
-  buf=C.create_string_buffer(raw,len(raw))
-  ok(self.valid_acl(buf),'Invalid replacement ACL')
-  rc(self.set(h,SE_FILE_OBJECT,DACL|0x80000000,None,None,buf,None),'Set exact protected DACL only')
- def grant_rx(self,h,sid,original):
-  if not original[2]&0x1000 or self.snapshot(h)!=original:raise PermissionError('Fresh originally protected ACL required')
-  raw=original[3];sidbytes=self.sid_bytes(sid)
-  if sidbytes in raw:raise PermissionError('Fresh SID unexpectedly present in existing ACL')
-  old=C.create_string_buffer(raw,len(raw));new=P();ent=ACCESS(RX,1,0,TRUSTEE(None,0,0,0,sid))
-  rc(self.entries(1,C.byref(ent),old,C.byref(new)),'Merge noninheriting exact RX ACE')
-  try:
-   if not new:raise RuntimeError('No replacement ACL')
-   size=struct.unpack('<H',C.string_at(new.value+2,2))[0]
-   replacement=C.string_at(new,size)
-   expected=struct.pack('<BBHI',0,0,8+len(sidbytes),RX)+sidbytes
-   rr=aces(replacement);base=aces(raw)
-   if rr.count(expected)!=1:raise PermissionError('New ACE is not exact noninherited RX')
-   rr.remove(expected)
-   if rr!=base:raise PermissionError('Existing ACE order or contents changed')
-   self.set_acl(h,replacement)
-   after=self.snapshot(h)
-   if after[:3]!=original[:3] or aces(after[3])!=aces(replacement):
-    print('PUBLIC_DACL_GRANT_DIFFERENCE',hex(original[2]),hex(after[2]),len(aces(raw)),len(aces(after[3])),flush=True)
-    raise PermissionError('Actual DACL/owner/control readback differs')
-   return after
-  finally:
-   if new and self.free(new):raise RuntimeError('Merged ACL release failed')
- def restore(self,h,original):
-  if self.snapshot(h)==original:return
-  self.set_acl(h,original[3])
-  after=self.snapshot(h)
-  if after!=original:
-   print('PUBLIC_DACL_RESTORE_DIFFERENCE',hex(original[2]),hex(after[2]),len(aces(original[3])),len(aces(after[3])),len(original[3]),len(after[3]),flush=True)
-   raise RuntimeError('Exact security restoration not confirmed')
-def test(root):
- api=API();root=Path(root).absolute()
- if root.exists():raise PermissionError('Fresh synthetic root required')
- root.mkdir()
- sid=P();name='PublicConflict.'+uuid.uuid4().hex;owned=False;folder=None
+from contextlib import ExitStack
+P=C.c_void_p; D=C.c_uint32; S=C.c_size_t; B=C.c_int32; W=C.c_wchar_p
+INVALID=P(-1).value; MARK=b'public-synthetic-readonly-section-v1'
+class SA(C.Structure):
+    _fields_=[('length',D),('descriptor',P),('inherit',B)]
+class SI(C.Structure):
+    _fields_=[('cb',D),('reserved',W),('desktop',W),('title',W),
+      *[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],
+      ('show',C.c_ushort),('reserved2len',C.c_ushort),('reserved2',P),
+      ('stdin',P),('stdout',P),('stderr',P)]
+class SIEX(C.Structure):
+    _fields_=[('si',SI),('attributes',P)]
+class PI(C.Structure):
+    _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
+class CAP(C.Structure):
+    _fields_=[('sid',P),('capabilities',P),('count',D),('reserved',D)]
+class BASIC_LIMIT(C.Structure):
+    _fields_=[('process_time',C.c_int64),('job_time',C.c_int64),('flags',D),
+      ('min_ws',S),('max_ws',S),('active_limit',D),('affinity',S),('priority',D),('scheduling',D)]
+class EXT_LIMIT(C.Structure):
+    _fields_=[('basic',BASIC_LIMIT),('io',C.c_uint64*6),
+      ('processmem',S),('jobmem',S),('peakprocessmem',S),('peakjobmem',S)]
+class ACCOUNTING(C.Structure):
+    _fields_=[('total_user',C.c_int64),('total_kernel',C.c_int64),('period_user',C.c_int64),('period_kernel',C.c_int64),
+      ('faults',D),('total',D),('active',D),('terminated',D)]
+def bind(lib,n,restype,*argtypes):
+    f=getattr(lib,n); f.restype=restype; f.argtypes=argtypes; return f
+def require(x,where):
+    if not x: raise OSError(C.get_last_error(),where)
+    return x
+def api():
+    if sys.platform!='win32' or C.sizeof(P)!=8:raise RuntimeError('Native Windows 64-bit required')
+    k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+    current=bind(k,'GetCurrentProcess',P)()
+    process_machine=C.c_ushort();native_machine=C.c_ushort()
+    require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))(current,C.byref(process_machine),C.byref(native_machine)),'native architecture')
+    wanted={'X64':0x8664,'ARM64':0xaa64}.get(os.environ.get('RUNNER_ARCH'))
+    if process_machine.value or native_machine.value!=wanted:raise RuntimeError('Expected actual native runner architecture')
+    return k,C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True),C.WinDLL('userenv.dll',winmode=0x800,use_last_error=True)
+def token_info(a,k,process,expected=None):
+    token=P();require(bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))(process,8,C.byref(token)),'OpenProcessToken')
+    close=bind(k,'CloseHandle',B,P); info=bind(a,'GetTokenInformation',B,P,D,P,D,C.POINTER(D))
+    try:
+        flag=D();n=D();require(info(token,29,C.byref(flag),4,C.byref(n)),'TokenIsAppContainer')
+        if flag.value!=1:raise RuntimeError('Expected actual AppContainer token')
+        def dynamic(kind):
+            need=D(); info(token,kind,None,0,C.byref(need))
+            if not 1<=need.value<=65536: raise RuntimeError('Unexpected token information size')
+            buf=C.create_string_buffer(need.value)
+            require(info(token,kind,buf,need.value,C.byref(need)),'GetTokenInformation variable')
+            return buf
+        data=dynamic(30);count=D.from_buffer(data).value
+        if count!=0:raise RuntimeError('Unexpected capabilities')
+        if expected:
+            data=dynamic(31);actual=P.from_buffer(data).value
+            require(bind(a,'EqualSid',B,P,P)(actual,expected),'Exact AppContainer SID')
+        return {'appcontainer':True,'capability_count':count,'sid_matches':bool(expected)}
+    finally:require(close(token),'Close token')
+def profile_environment(system_root, appdata, seed=None):
+    root=Path(appdata)
+    if not root.is_absolute() or '\0' in str(root) or '\0' in system_root or (seed is not None and (not Path(seed).is_absolute() or '\0' in seed)):raise RuntimeError('Invalid AppContainer directory')
+    temp=str(root/'Temp')
+    # The native reroute appends Packages/<profile>/AC to the local-data seed.
+    env={'SystemRoot':system_root,'WINDIR':system_root,'LOCALAPPDATA':seed if seed is not None else str(root),'TEMP':temp,'TMP':temp}
+    return '\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+
+def main(public_root):
+ k,a,u=api();root=Path(public_root);root.mkdir()
+ app=Path(sys.executable).parent;exe=Path(sys.executable);stage=app.parent
+ close=bind(k,'CloseHandle',B,P);wait=bind(k,'WaitForSingleObject',D,P,D)
+ create=bind(u,'CreateAppContainerProfile',C.c_int32,W,W,W,P,D,C.POINTER(P))
+ delete=bind(u,'DeleteAppContainerProfile',C.c_int32,W)
+ profile='PublicJobList.'+uuid.uuid4().hex;sid=P()
+ if create(profile,'Public creation-time job probe','Temporary zero capability',None,0,C.byref(sid))!=0 or not sid:raise RuntimeError('Fresh public profile refused')
+ folder=None
  try:
-  hr=api.create(name,'Public collision probe','Generic zero capability',None,0,C.byref(sid))
-  if hr!=0 or not sid:raise OSError(hr,'Original fresh profile refused')
-  owned=True;folder=api.profile_path(sid);original=api.sid_bytes(sid)
-  duplicate=P()
-  try:
-   second=api.create(name,'Unowned collision probe','Must never adopt',None,0,C.byref(duplicate))
-   if second&0xffffffff!=0x800700b7:raise RuntimeError('Documented existing-profile conflict not observed')
-   if duplicate:raise RuntimeError('Existing profile unexpectedly returned a SID pointer')
-   if not folder.exists() or api.sid_bytes(sid)!=original:raise PermissionError('Original profile altered by collision')
-   print('PUBLIC_ATOMIC_EXISTING_PROFILE_CONFLICT_0x800700B7',flush=True)
-  finally:
-   if duplicate:api.free_sid(duplicate)
-  if api.delete(name)!=0 or folder.exists():raise RuntimeError('Original owner cleanup failed')
-  owned=False;api.free_sid(sid);sid=P()
-  hr=api.create(name,'Public new post-delete identity','Generic registration availability proof',None,0,C.byref(sid))
-  if hr!=0 or not sid:raise RuntimeError('Same name cannot be recreated')
-  owned=True
-  if api.sid_bytes(sid)!=original:raise PermissionError('Derived name SID changed')
-  folder=api.profile_path(sid)
-  if api.delete(name)!=0 or folder.exists():raise RuntimeError('Post-delete verification cleanup failed')
-  owned=False;api.free_sid(sid);sid=P()
-  print('PUBLIC_ATOMIC_PROFILE_OWNERSHIP_AND_RECREATE_PASS',flush=True)
+  s=W();require(bind(a,'ConvertSidToStringSidW',B,P,C.POINTER(W))(sid,C.byref(s)),'SID string')
+  try:sidtext=s.value
+  finally:bind(k,'LocalFree',P,P)(C.cast(s,P))
+  f=P()
+  if bind(u,'GetAppContainerFolderPath',C.c_int32,W,C.POINTER(P))(sidtext,C.byref(f))!=0 or not f:raise RuntimeError('Profile path')
+  try:folder=Path(C.wstring_at(f))
+  finally:bind(C.WinDLL('ole32.dll',winmode=0x800),'CoTaskMemFree',None,P)(f)
+  # Only fresh public disposable staging directories are granted. No user
+  # profile/host files or security policy modified; wrapper deletes scratch.
+  icacls=Path(os.environ['SystemRoot'])/'System32/icacls.exe'
+  subprocess.run([str(icacls),str(stage),'/grant',f'*{sidtext}:(RX)','/Q'],check=True,capture_output=True,timeout=10)
+  subprocess.run([str(icacls),str(app),'/grant',f'*{sidtext}:(OI)(CI)(RX)','/Q'],check=True,capture_output=True,timeout=10)
+  if folder.name.casefold()!='ac' or folder.parent.parent.name.casefold()!='packages':raise RuntimeError('Exact container environment path')
+  env=C.create_unicode_buffer(profile_environment(os.environ['SystemRoot'],str(folder),str(folder.parent.parent.parent)))
+  for suspended_only in (False,True):
+   with ExitStack() as st:
+    job=bind(k,'CreateJobObjectW',P,P,W)(None,None);require(job,'Create private job')
+    live_job=[job]
+    def close_job():
+     if live_job[0]:require(close(live_job[0]),'Close Job handle');live_job[0]=None
+    st.callback(close_job)
+    flags=D();require(bind(k,'GetHandleInformation',B,P,C.POINTER(D))(job,C.byref(flags)),'Job handle flags')
+    if flags.value&1:raise PermissionError('Job handle must be noninheritable')
+    wanted=EXT_LIMIT();wanted.basic.flags=0x2000|0x8|0x100;wanted.basic.active_limit=1;wanted.processmem=256*1024**2
+    require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(wanted),C.sizeof(wanted)),'Exact job limits')
+    sa=SA(C.sizeof(SA),None,1);pipes=[];handles=[]
+    def close_pipes():
+     for h in reversed(handles):require(close(h),'Close public pipe')
+    st.callback(close_pipes)
+    for parent_reads in (False,True,True):
+     x=P();y=P();require(bind(k,'CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)(C.byref(x),C.byref(y),C.byref(sa),0),'Create ordinary pipe')
+     parent,child=(x.value,y.value) if parent_reads else (y.value,x.value)
+     handles.extend((parent,child))
+     require(bind(k,'SetHandleInformation',B,P,D,D)(parent,1,0),'Parent pipe noninherit')
+     pipes.append((parent,child))
+    si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=pipes[0][1];si.si.stdout=pipes[1][1];si.si.stderr=pipes[2][1]
+    init=bind(k,'InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S));update=bind(k,'UpdateProcThreadAttribute',B,P,D,S,P,S,P,P);destroy=bind(k,'DeleteProcThreadAttributeList',None,P)
+    length=S();init(None,4,0,C.byref(length))
+    if not 1<=length.value<=65536:raise RuntimeError('Attribute size')
+    attrs=C.create_string_buffer(length.value);require(init(attrs,4,0,C.byref(length)),'Initialize four attributes');live_attrs=[True]
+    def close_attrs():
+     if live_attrs[0]:destroy(attrs);live_attrs[0]=False
+    st.callback(close_attrs)
+    cap=CAP(sid,None,0,0);exact_handles=(P*3)(*[x[1] for x in pipes]);child_policy=D(1);jobs=(P*1)(job)
+    for tag,value in ((0x00020009,cap),(0x00020002,exact_handles),(0x0002000e,child_policy),(0x0002000d,jobs)):
+     require(update(attrs,0,tag,C.byref(value),C.sizeof(value),None,None),'Exact job/capability/handle attribute')
+    si.attributes=C.cast(attrs,P);pi=PI()
+    cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-S','-B','-c','import sys; sys.exit(0)']))
+    require(bind(k,'CreateProcessW',B,W,W,P,P,B,D,P,W,C.POINTER(SIEX),C.POINTER(PI))(str(exe),cmd,None,None,True,0x00080000|4|0x400|0x08000000,env,str(app),C.byref(si),C.byref(pi)),'Create suspended AppContainer with Job LIST')
+    def close_process():
+     if wait(pi.process,0)!=0:
+      require(bind(k,'TerminateProcess',B,P,D)(pi.process,1),'Terminate retained synthetic process')
+      if wait(pi.process,5000)!=0:raise RuntimeError('Process exit unconfirmed')
+     require(close(pi.thread),'Close child thread');require(close(pi.process),'Close child process')
+    st.callback(close_process)
+    close_attrs()
+    member=B();require(bind(k,'IsProcessInJob',B,P,P,C.POINTER(B))(pi.process,job,C.byref(member)),'Actual pre-resume job membership')
+    q=bind(k,'QueryInformationJobObject',B,P,C.c_int,P,D,P);actual=EXT_LIMIT();acct=ACCOUNTING()
+    require(q(job,9,C.byref(actual),C.sizeof(actual),None),'Exact job limit readback')
+    require(q(job,1,C.byref(acct),C.sizeof(acct),None),'Pre-resume job accounting')
+    if not member.value or actual.basic.flags!=wanted.basic.flags or actual.basic.active_limit!=1 or actual.processmem!=wanted.processmem or acct.active!=1:raise PermissionError('Actual creation-time policy mismatch')
+    print('PUBLIC_JOB_LIST_PRE_RESUME_MEMBERSHIP '+json.dumps(token_info(a,k,pi.process,sid)),flush=True)
+    if suspended_only:
+     close_job()
+     if wait(pi.process,5000)!=0:raise RuntimeError('Last job-handle close did not terminate suspended process')
+     print('PUBLIC_JOB_LIST_KILL_ON_CLOSE_SUSPENDED_EXIT_PASS',flush=True)
+    else:
+     if bind(k,'ResumeThread',D,P)(pi.thread)!=1:raise RuntimeError('Unexpected suspended initial thread')
+     if wait(pi.process,8000)!=0:raise RuntimeError('Generic child did not exit')
+     code=D();require(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(pi.process,C.byref(code)),'Exit code')
+     require(q(job,1,C.byref(acct),C.sizeof(acct),None),'Actual zero accounting')
+     if code.value!=0 or acct.active!=0:raise RuntimeError('Actual child/Job zero failure')
+     print('PUBLIC_JOB_LIST_RESUMED_EXIT_AND_ZERO_PASS',flush=True)
  finally:
-  if owned:
-   if api.delete(name)!=0 or (folder is not None and folder.exists()):raise RuntimeError('Owned profile cleanup unresolved')
-  if sid:api.free_sid(sid)
- print('PUBLIC_PROFILE_CONFLICT_CLEAN_EXIT',flush=True)
+  if delete(profile)!=0 or (folder is not None and folder.exists()):raise RuntimeError('Public profile cleanup failed')
+  bind(a,'FreeSid',P,P)(sid)
+ print('PUBLIC_JOB_LIST_CLEAN_EXIT',flush=True)
 if __name__=='__main__':
- if len(sys.argv)!=2 or sys.platform!='win32' or sys.version_info[:3]!=(3,14,11):raise SystemExit('Exact authenticated native Python and fresh generic root required')
- test(sys.argv[1])
+ if len(sys.argv)!=2:raise SystemExit('Exact generic path required')
+ main(sys.argv[1])
