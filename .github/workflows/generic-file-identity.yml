@@ -1,0 +1,88 @@
+name: Generic Windows file identity probe
+on:
+  push:
+    paths:
+      - '.github/workflows/generic-file-identity.yml'
+permissions: {}
+jobs:
+  identity:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Verify pinned public interpreter and compare file identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = Get-CimInstance Win32_OperatingSystem
+          if ($v.TotalVisibleMemorySize -lt 14000000 -or (Get-PSDrive C).Free -lt 1GB) { throw 'Resource floor not met' }
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Unexpected runner architecture' }
+          $dir = Join-Path $env:RUNNER_TEMP 'generic-file-id'
+          New-Item -Type Directory -Path $dir | Out-Null
+          $zip = Join-Path $dir 'python.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -ne '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964') { throw 'Public interpreter archive mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $dir 'python')
+          $py = Join-Path $dir 'python/python.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath $py
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=Python Software Foundation,*') { throw 'Interpreter publisher admission failed' }
+          $code = @'
+          import ctypes as c, ctypes.wintypes as w, os, sys, stat, tempfile, pathlib, msvcrt, json, hashlib
+          assert sys.version_info[:3] == (3,14,11) and sys.platform == 'win32'
+          k=c.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+          k.GetCurrentProcess.restype=w.HANDLE
+          k.IsWow64Process2.argtypes=[w.HANDLE,c.POINTER(w.USHORT),c.POINTER(w.USHORT)]
+          k.IsWow64Process2.restype=w.BOOL
+          a,b=w.USHORT(),w.USHORT()
+          assert k.IsWow64Process2(k.GetCurrentProcess(),c.byref(a),c.byref(b)) and a.value==0 and b.value==0x8664
+          class FileId(c.Structure):
+              _fields_=[('volume',c.c_uint64),('id',c.c_ubyte*16)]
+          class Basic(c.Structure):
+              _fields_=[('created',c.c_int64),('accessed',c.c_int64),('written',c.c_int64),('changed',c.c_int64),('attributes',w.DWORD)]
+          class Standard(c.Structure):
+              _fields_=[('allocation',c.c_int64),('size',c.c_int64),('links',w.DWORD),('pending',c.c_ubyte),('directory',c.c_ubyte)]
+          k.CreateFileW.argtypes=[w.LPCWSTR,w.DWORD,w.DWORD,c.c_void_p,w.DWORD,w.DWORD,w.HANDLE]
+          k.CreateFileW.restype=w.HANDLE
+          k.GetFileInformationByHandleEx.argtypes=[w.HANDLE,c.c_int,c.c_void_p,w.DWORD]
+          k.GetFileInformationByHandleEx.restype=w.BOOL
+          k.GetFinalPathNameByHandleW.argtypes=[w.HANDLE,w.LPWSTR,w.DWORD,w.DWORD]
+          k.GetFinalPathNameByHandleW.restype=w.DWORD
+          k.CloseHandle.argtypes=[w.HANDLE]; k.CloseHandle.restype=w.BOOL
+          def info(h,kind,typ):
+              x=typ()
+              if not k.GetFileInformationByHandleEx(h,kind,c.byref(x),c.sizeof(x)): raise c.WinError(c.get_last_error())
+              return x
+          def snapshot(h):
+              f=info(h,18,FileId); u=info(h,0,Basic); s=info(h,1,Standard)
+              path=c.create_unicode_buffer(32768)
+              n=k.GetFinalPathNameByHandleW(h,path,len(path),0)
+              assert 0<n<len(path)
+              return (f.volume,bytes(f.id).hex(),u.attributes,u.written,s.size,s.links,s.pending,s.directory,path.value)
+          fields=('st_dev','st_ino','st_mode','st_size','st_nlink','st_mtime_ns')
+          def values(s):return {x:getattr(s,x) for x in fields}
+          with tempfile.TemporaryDirectory() as td:
+              for filename in ('data.json','hello.txt','sample.exe'):
+                  p=pathlib.Path(td)/filename
+                  p.write_bytes(b'generic fixture\n')
+                  for read_only in (False,True):
+                      os.chmod(p, stat.S_IREAD if read_only else stat.S_IREAD|stat.S_IWRITE)
+                      initial=values(p.lstat())
+                      h=k.CreateFileW(str(p),0x80,1,None,3,0x00200000,None)
+                      if h==c.c_void_p(-1).value:raise c.WinError(c.get_last_error())
+                      try:
+                          path_native=snapshot(h)
+                          with p.open('rb') as f:
+                              via=msvcrt.get_osfhandle(f.fileno())
+                              handle_native=snapshot(via)
+                              opened=values(os.fstat(f.fileno()))
+                              difference={x:[initial[x],opened[x]] for x in fields if initial[x]!=opened[x]}
+                              assert path_native==handle_native and not path_native[2]&0x400 and path_native[4]==16 and path_native[5]==1 and not path_native[6] and not path_native[7]
+                              assert f.read()==b'generic fixture\n'
+                              assert snapshot(via)==path_native and values(p.lstat())==initial
+                              print(json.dumps({'file_type':p.suffix,'readonly':read_only,'stat':initial,'fstat':opened,'differences':difference,'native_same':True,'native_size':path_native[4],'native_links':path_native[5]}))
+                      finally: assert k.CloseHandle(h)
+                  os.chmod(p,stat.S_IREAD|stat.S_IWRITE)
+          print('PASS_GENERIC_FILE_IDENTITY')
+          '@
+          Set-Content -LiteralPath (Join-Path $dir 'probe.py') -Value $code -Encoding utf8NoBOM
+          & $py -I -S -B (Join-Path $dir 'probe.py')
+          if ($LASTEXITCODE -ne 0) { throw "Probe failed: $LASTEXITCODE" }
