@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';connect-src 'none';object-src 'none';base-uri 'none';form-action 'none'">
+<title>Generic local browser profile persistence</title></head><body>
+<input type="file" id="fixture"><pre id="result">waiting</pre>
+<script>
+'use strict';
+const marker='public-only-restart-qualification-v1', key='public-marker', dbname='public-browser-persistence-v1';
+const result=document.querySelector('#result'),input=document.querySelector('#fixture');
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+const hash=async b=>hex(await crypto.subtle.digest('SHA-256',b));
+function openDb(){return new Promise((ok,bad)=>{const q=indexedDB.open(dbname,1);q.onupgradeneeded=()=>q.result.createObjectStore('records');q.onsuccess=()=>ok(q.result);q.onerror=()=>bad(q.error);q.onblocked=()=>bad(Error('db blocked'));});}
+async function idbWrite(value){const db=await openDb();try{await new Promise((ok,bad)=>{const t=db.transaction('records','readwrite');t.objectStore('records').put(value,key);t.oncomplete=ok;t.onerror=()=>bad(t.error);t.onabort=()=>bad(t.error);});}finally{db.close();}}
+async function idbRead(){const db=await openDb();try{return await new Promise((ok,bad)=>{const t=db.transaction('records','readonly'),q=t.objectStore('records').get(key);let v;q.onsuccess=()=>{v=q.result;};q.onerror=()=>bad(q.error);t.oncomplete=()=>ok(v);t.onerror=()=>bad(t.error);t.onabort=()=>bad(t.error);});}finally{db.close();}}
+async function opfs(write,value){try{if(typeof navigator.storage?.getDirectory!=='function')return {available:false};const root=await navigator.storage.getDirectory();const h=await root.getFileHandle('public-marker.json',{create:write});if(write){const w=await h.createWritable();await w.write(JSON.stringify(value));await w.close();}const f=await h.getFile();return {available:true,value:JSON.parse(await f.text())};}catch(e){return {available:false,error:e.name};}}
+function publish(v){result.textContent=JSON.stringify(v);}
+async function write(){try{const f=input.files[0];if(!f||f.name!=='public-input.bin'||f.size!==32)throw Error('Exact synthetic fixture required');const b=await f.arrayBuffer(),sha256=await hash(b);
+const value={marker,sha256,bytes:f.size};if(localStorage.getItem(key)!==null)throw Error('Expected fresh browser profile');localStorage.setItem(key,JSON.stringify(value));await idbWrite(value);
+const op=await opfs(true,value);publish({phase:'write',fileScheme:location.protocol==='file:',secure:isSecureContext,value,local:JSON.parse(localStorage.getItem(key)),indexed:await idbRead(),opfs:op});
+}catch(e){publish({phase:'error',name:e.name,message:e.message});}}
+async function read(){try{const local=JSON.parse(localStorage.getItem(key)),indexed=await idbRead();publish({phase:'read',fileScheme:location.protocol==='file:',secure:isSecureContext,local,indexed,opfs:await opfs(false,null)});}catch(e){publish({phase:'error',name:e.name,message:e.message});}}
+if(location.hash==='#write')input.addEventListener('change',write,{once:true});else if(location.hash==='#read')read();else publish({phase:'error',message:'Explicit phase required'});
+</script></body></html>
