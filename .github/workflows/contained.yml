@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 kernel read-only derived configuration custody
+name: Public ARM64 Phi-4 kernel read-only derived configuration custody
 on:
   push:
-    branches: [public-phi4-readonly-config-x64]
+    branches: [public-phi4-readonly-config-arm64]
 permissions:
   contents: read
 concurrency:
@@ -10,7 +10,7 @@ concurrency:
 jobs:
   contained:
     if: github.event.repository.visibility == 'public'
-    runs-on: windows-2025
+    runs-on: windows-11-arm
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -19,8 +19,8 @@ jobs:
       - name: Focus on kernel enforced read-only effective configuration and original source custody
         shell: pwsh
         env:
-          PROBE_ARCH: x64
+          PROBE_ARCH: arm64
         run: |
           if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd0fabfc68c6e7aa50f33c5afd467fb07f57a48d1c2c29f13be54c3d6f3de18fe') {throw 'Exact generic worker differs'}
-          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5abdafeac2e86a1ad4ae7db1ff6eb6bc850e9405e6a76fdce42d15a4f1586668') {throw 'Exact generic prompts differ'}
+          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e35e77900f361db44b804affe90cff73632c1535c6283f552e876bc0e0b7a39a') {throw 'Exact generic prompts differ'}
           & ./stage-contained.ps1
