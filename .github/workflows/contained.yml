@@ -1,7 +1,7 @@
-name: Public x64 Phi-4 concise 768 context quality comparison
+name: Public ARM64 Phi-4 concise 768 context quality comparison
 on:
   push:
-    branches: [public-phi4-concise-768-x64]
+    branches: [public-phi4-concise-768-arm64]
 permissions:
   contents: read
 concurrency:
@@ -10,7 +10,7 @@ concurrency:
 jobs:
   contained:
     if: github.event.repository.visibility == 'public'
-    runs-on: windows-2025
+    runs-on: windows-11-arm
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -19,8 +19,8 @@ jobs:
       - name: Compare 128 and 192 replies at exact 768 context and fixed 6 GiB containment
         shell: pwsh
         env:
-          PROBE_ARCH: x64
+          PROBE_ARCH: arm64
         run: |
           if ((Get-FileHash -LiteralPath ./buffer_worker.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd96ab096446f85c7e0aaeeb052d835ba2c70883a65130f826213f2388c39af59') {throw 'Exact generic worker differs'}
-          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne '458840bc2f0745b16943bab75f5c27861030f883a2b656f8f1b18a7b84b8b0a5') {throw 'Exact generic prompts differ'}
+          if ((Get-FileHash -LiteralPath ./contained_probe.py -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd448a69ebb13b3cfac7fd77024ed9605beeaee612bf672f9cdd496eab57dc25e') {throw 'Exact generic prompts differ'}
           & ./stage-contained.ps1
