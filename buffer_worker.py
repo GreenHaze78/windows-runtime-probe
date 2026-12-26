@@ -158,12 +158,12 @@ def main(root, arch, prompt, sections, print, identity_check):
             cfg=sections['genai_config.json'].bytes()
             if hashlib.sha256(cfg).hexdigest()!='0fcfa1e663f2bc867f8dc62fae65dd0924f0a4d68b43d1234df742dd19171470':
                 raise RuntimeError('Unexpected original public GenAI config')
-            bounded=json.loads(cfg);bounded['search']['max_length']=384
+            bounded=json.loads(cfg);bounded['search']['max_length']=768
             cfg=(json.dumps(bounded,sort_keys=True,indent=2)+'\n').encode('ascii')
             config_pin=hashlib.sha256(cfg).hexdigest()
-            if config_pin!='e21f605faa6cbd0f7c22f399475dba015d8a8d365aa4f686df83d91e2ee7e70d':
+            if config_pin!='d50954648c7fd00ac3b7de550bcbf17478dd338c81c0d2b18fcf70101d27d6df':
                 raise RuntimeError('Unexpected derived bounded public config')
-            print('PUBLIC_BOUNDED_CONFIG_384 '+config_pin,flush=True)
+            print('PUBLIC_BOUNDED_CONFIG_768 '+config_pin,flush=True)
             tok_cfg=sections['tokenizer_config.json'].bytes()
             tok_json=sections['tokenizer.json'].bytes()
             if not (0<len(cfg)<=1024**2 and 0<len(tok_cfg)<=1024**2 and 0<len(tok_json)<=64*1024**2):
@@ -191,8 +191,8 @@ def main(root, arch, prompt, sections, print, identity_check):
             prompts=tuple(prompt)
             base_handles=len(cleanup)
             for case_index,prompt in enumerate(prompts):
-                requested=(24,96,96,24,48,128,128,48)[case_index]
-                minimum=(24,24,24,24,48,48,48,48)[case_index]
+                requested=(128,192,192,128,128,192,192,128)[case_index]
+                minimum=128
                 budget=requested
                 stage="tokenize"
                 print("PUBLIC_CASE_STAGE "+json.dumps({"case_index":case_index,"stage":stage,"budget":budget}),flush=True)
@@ -205,8 +205,8 @@ def main(root, arch, prompt, sections, print, identity_check):
                     check(b('OgaTokenizerEncode',P,P,C.c_char_p,P)(tok,formatted.encode('utf-8'),seq))
                     tokenize_seconds=time.perf_counter()-token_start
                     n = b('OgaSequencesGetSequenceCount',SZ,P,SZ)(seq,0)
-                    if not 0<n<384 or 384-n<minimum:raise RuntimeError('unexpected input token count for selected public budget')
-                    budget=min(requested,384-n)
+                    if not 0<n<768 or 768-n<minimum:raise RuntimeError('unexpected input token count for selected public budget')
+                    budget=min(requested,768-n)
                     stage='create-generator'
                     print('PUBLIC_CASE_STAGE '+json.dumps({'case_index':case_index,'stage':stage,'input_tokens':n}),flush=True)
                     parms = create('OgaCreateGeneratorParams','OgaDestroyGeneratorParams',(P,model))
