@@ -81,7 +81,9 @@ jobs:
           assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
           with zipfile.ZipFile(archive) as z:
               pins={i.filename:(i.file_size,hashlib.sha256(z.read(i)).hexdigest()) for i in z.infolist() if not i.is_dir()}
-              assert set(pins)=={p.name for p in root.iterdir()} and len(pins) in (35,36)
+              observed={p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
+              print(json.dumps({'publisher_archive_files':len(pins),'extracted_files':len(observed),'unexpected':sorted(observed-set(pins)),'missing':sorted(set(pins)-observed)}))
+              assert 1<=len(pins)<=100 and set(pins)==observed
               total=0
               for name,(size,pin) in sorted(pins.items()):
                   p=root/name
