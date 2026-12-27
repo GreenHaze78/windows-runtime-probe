@@ -28,7 +28,11 @@ class ParentWitness:
         # verified members enter the receipt; child refuses every unknown.
         names=tuple(["ntdll.dll","kernel32.dll","kernelbase.dll","ucrtbase.dll","ws2_32.dll","rpcrt4.dll","advapi32.dll","msvcrt.dll","sechost.dll","version.dll","bcrypt.dll","bcryptprimitives.dll","ole32.dll","msvcp_win.dll","gdi32.dll","win32u.dll","gdi32full.dll","user32.dll","combase.dll","oleaut32.dll","imm32.dll","crypt32.dll","iphlpapi.dll","userenv.dll","mswsock.dll"])
         required=(*names,'dbghelp.dll','dxgi.dll','powrprof.dll','setupapi.dll','umpdc.dll','windowscodecs.dll','winhttp.dll')
-        names=(*required,'shell32.dll')
+        # Exact seven additional names observed during public model creation.
+        # Each still requires local canonical WRP, embedded Microsoft proof,
+        # stable identity and hash before admission; no wildcard rule.
+        model_candidates=('cfgmgr32.dll','devobj.dll','directxdatabasehelper.dll','dxcore.dll','kernel.appcore.dll','msasn1.dll','wintrust.dll')
+        names=(*required,*model_candidates,'shell32.dll')
         try:
             for name in names:
                 h=None
