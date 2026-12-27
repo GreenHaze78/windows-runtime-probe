@@ -1,0 +1,47 @@
+name: Public exact read-only enumeration positive control
+on:
+  push:
+    branches: [public-exact-enum-readonly]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native public read-only enumeration
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: |
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash -LiteralPath 'enumerate_profiles.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2da36b2c54da3d7e29483b44955668fad30ec4ea14548d41e07172b7d9319499'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'enum_positive_control.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '18248d2aee5ad223ba947daba8e866d661f4c75905a537546708656edc80ff97'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'enum_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7ab37fed9d6d0036b66536794c35cb9e1e505210ba186ab789d94565b38bb348'){throw 'Source pin mismatch'}
+          & ./enum_stage.ps1
+  arm64:
+    if: github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native public read-only enumeration
+        shell: pwsh
+        env:
+          PROBE_ARCH: arm64
+        run: |
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash -LiteralPath 'enumerate_profiles.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2da36b2c54da3d7e29483b44955668fad30ec4ea14548d41e07172b7d9319499'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'enum_positive_control.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '18248d2aee5ad223ba947daba8e866d661f4c75905a537546708656edc80ff97'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'enum_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7ab37fed9d6d0036b66536794c35cb9e1e505210ba186ab789d94565b38bb348'){throw 'Source pin mismatch'}
+          & ./enum_stage.ps1
