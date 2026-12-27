@@ -24,7 +24,7 @@ jobs:
           $ErrorActionPreference='Stop'
           if((Get-FileHash -LiteralPath 'guardian_appcontainer_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '272b44611ac6a30281fb4c65a1360c1fe52b55f12c6fe0160c3e83b3a2fce9f6'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'guardian_pipe_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe'){throw 'Source pin mismatch'}
-          if((Get-FileHash -LiteralPath 'public_profile_fixture.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8c3eda14fc866dd8f362644ddecfcfe453087fd4063fb78f322c772e323eb0d3'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'public_profile_fixture.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '409a3ab4416cc025a284e175362e739f0bf1ae6ad4df01a68b8a00f783747945'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'guardian_appcontainer_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9ae5d3f93f3985d557d676318cf95c6af0cf18aefab9501c023df435fca5d780'){throw 'Source pin mismatch'}
           & ./guardian_appcontainer_stage.ps1
   arm64:
@@ -44,6 +44,6 @@ jobs:
           $ErrorActionPreference='Stop'
           if((Get-FileHash -LiteralPath 'guardian_appcontainer_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '272b44611ac6a30281fb4c65a1360c1fe52b55f12c6fe0160c3e83b3a2fce9f6'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'guardian_pipe_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe'){throw 'Source pin mismatch'}
-          if((Get-FileHash -LiteralPath 'public_profile_fixture.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8c3eda14fc866dd8f362644ddecfcfe453087fd4063fb78f322c772e323eb0d3'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'public_profile_fixture.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '409a3ab4416cc025a284e175362e739f0bf1ae6ad4df01a68b8a00f783747945'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'guardian_appcontainer_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9ae5d3f93f3985d557d676318cf95c6af0cf18aefab9501c023df435fca5d780'){throw 'Source pin mismatch'}
           & ./guardian_appcontainer_stage.ps1

@@ -77,7 +77,7 @@ class Fixture:
         finally:bind(C.WinDLL('ole32',winmode=0x800),'CoTaskMemFree',None,P)(f)
     def prepare(self):
         owner=self._owner_sid();owner_text=self.sid_text(C.create_string_buffer(owner,len(owner)));sd=P()
-        ok(bind(self.a,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),P)('D:P(A;;FA;;;SY)(A;;FA;;;'+owner_text+')',1,C.byref(sd),None),'fresh DACL')
+        ok(bind(self.a,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),P)('O:'+owner_text+'D:P(A;;FA;;;SY)(A;;FA;;;'+owner_text+')',1,C.byref(sd),None),'fresh DACL')
         try:
             sa=SA(C.sizeof(SA),sd,False)
             ok(bind(self.k,'CreateDirectoryW',B,W,C.POINTER(SA))(str(self.root),C.byref(sa)),'fresh root')
@@ -86,7 +86,9 @@ class Fixture:
                 if h in (None,P(-1).value):raise OSError(C.get_last_error(),'exact direct fixture handle')
                 try:
                     ident=self.identity(h,directory);initial=self.snapshot(h);self.setacl(h,initial[3]);before=self.snapshot(h)
-                    if before[:2]!=initial[:2] or aces(before[3])!=aces(initial[3]) or not before[2]&0x1000 or before[0]!=owner:raise PermissionError('fresh baseline differs')
+                    if before[:2]!=initial[:2] or aces(before[3])!=aces(initial[3]) or not before[2]&0x1000 or before[0]!=owner:
+                        print('PUBLIC_BASELINE_DIAGNOSTIC',directory,before[:2]==initial[:2],aces(before[3])==aces(initial[3]),bool(before[2]&0x1000),before[0]==owner,flush=True)
+                        raise PermissionError('fresh baseline differs')
                     self.handles.append((h,p,directory,ident,before))
                 except BaseException:ok(self.api.close(h),'close unowned handle');raise
             hold(self.root,True)
