@@ -27,9 +27,10 @@ class ParentWitness:
         # must not cause an unrelated child requirement. Only successfully
         # verified members enter the receipt; child refuses every unknown.
         names=tuple(["ntdll.dll","kernel32.dll","kernelbase.dll","ucrtbase.dll","ws2_32.dll","rpcrt4.dll","advapi32.dll","msvcrt.dll","sechost.dll","version.dll","bcrypt.dll","bcryptprimitives.dll","ole32.dll","msvcp_win.dll","gdi32.dll","win32u.dll","gdi32full.dll","user32.dll","combase.dll","oleaut32.dll","imm32.dll","crypt32.dll","iphlpapi.dll","userenv.dll","mswsock.dll"])
-        required=(*names,'dbghelp.dll','dxgi.dll','setupapi.dll')
+        required=(*names,'dbghelp.dll','dxgi.dll','setupapi.dll',
+                  'cfgmgr32.dll','devobj.dll','directxdatabasehelper.dll','dxcore.dll','kernel.appcore.dll','msasn1.dll','wintrust.dll')
         # Voice-only direct dependencies and proven optional transitive candidates.
-        names=(*required,'powrprof.dll','umpdc.dll','shell32.dll')
+        names=(*required,'powrprof.dll','umpdc.dll','shell32.dll','cryptbase.dll')
         try:
             for name in names:
                 h=None
