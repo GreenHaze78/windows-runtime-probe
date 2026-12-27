@@ -269,6 +269,35 @@ def child(entries,secret,ip,appdata,root,nonce):
     require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_uint16),C.POINTER(C.c_uint16))(current,C.byref(process_machine),C.byref(native_machine)),'actual native process architecture')
     expected={'x64':0x8664,'arm64':0xaa64}.get(lane)
     if process_machine.value!=0 or native_machine.value!=expected:raise RuntimeError('Wrong native child architecture')
+    # Independently test native GUI image access inside the no-capability child.
+    # All paths refer only to this synthetic public runner's exact staged Python.
+    native_path=C.create_unicode_buffer(1024)
+    length=bind(k,'GetModuleFileNameW',D,P,W,D)(None,native_path,len(native_path))
+    if not 0<length<len(native_path):raise RuntimeError('Actual native GUI image path unavailable')
+    actual=Path(native_path.value)
+    if actual.name.casefold()!='pythonw.exe' or actual.parent!=Path(root)/'python':raise RuntimeError('Public GUI executable location mismatch')
+    def header(p):
+        import struct
+        with Path(p).open('rb') as source:
+            dos=source.read(64)
+            if len(dos)!=64 or dos[:2]!=b'MZ':raise ValueError('Public executable DOS header')
+            offset=struct.unpack_from('<I',dos,60)[0]
+            if not 64<=offset<=16777216:raise ValueError('Public PE offset')
+            source.seek(offset);coff=source.read(26)
+        if len(coff)!=26 or coff[:4]!=bytes((80,69,0,0)):raise ValueError('Public PE signature')
+        machine,flags,kind=(struct.unpack_from('<H',coff,n)[0] for n in (4,22,24))
+        return (machine, bool(flags&8192),kind)
+    old_result=None
+    try:old_result=header(sys.executable)==(expected,False,0x20b)
+    except (OSError,ValueError) as error:old_result=type(error).__name__
+    if header(actual)!=(expected,False,0x20b):raise RuntimeError('Actual native GUI PE header differs')
+    module=bind(k,'GetModuleHandleW',P,W)(None)
+    exact_loaded_module(k,Path(root),'python/pythonw.exe',receipt,module)
+    # Resolve the complete narrow file API used later by the native read lease.
+    required=('GetDriveTypeW','GetVolumeNameForVolumeMountPointW','CreateFileW','GetFileType','GetFileInformationByHandle','GetFinalPathNameByHandleW','GetVolumeInformationByHandleW','ReadFile','CloseHandle')
+    for name in required:
+        if not getattr(k,name):raise RuntimeError('Native file API binding missing')
+    child_output('PUBLIC_ARCH_FILE_API_WITNESS '+json.dumps({'machine':hex(native_machine.value),'process_machine':process_machine.value,'actual_gui_header':True,'actual_loaded_identity':True,'all_file_api_symbols':True,'legacy_sys_executable_header':old_result}))
     observations=token_info(a,k,current)
     norm=lambda v:os.path.normcase(os.path.normpath(v))
     declared={'LOCALAPPDATA':appdata,'TEMP':str(Path(appdata)/'Temp'),'TMP':str(Path(appdata)/'Temp')}
@@ -529,6 +558,9 @@ def parent(root):
               if not ok:refused.append(name)
           except (OSError,ValueError,PermissionError) as exc:
               refused.append(name);print('PUBLIC_OBSERVED_REFUSED '+json.dumps({'name':name,'kind':type(exc).__name__}),flush=True)
+      arch_rows=[json.loads(line.split(' ',1)[1]) for line in lines if line.startswith('PUBLIC_ARCH_FILE_API_WITNESS ')]
+      if len(arch_rows)!=1 or not all(arch_rows[0].get(n) is True for n in ('actual_gui_header','actual_loaded_identity','all_file_api_symbols')) or arch_rows[0]['process_machine']!=0:raise RuntimeError('Missing exact confined native architecture/file API proof')
+      print('PUBLIC_ARCH_FILE_API_WITNESS '+json.dumps(arch_rows[0]),flush=True)
       print('PUBLIC_OS_DISCOVERY_RESULT '+json.dumps({'names':names,'not_embedded_verified':refused,'missing_from_preload':sorted(set(names)-set(system)),'preload_strict':True}),flush=True)
       if refused:raise RuntimeError('One or more loaded OS images failed the strict proof')
       print('PUBLIC_CHILD_EVIDENCE '+json.dumps(result),flush=True)
