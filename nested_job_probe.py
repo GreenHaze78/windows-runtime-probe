@@ -33,6 +33,8 @@ class API:
         ok(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))(self.current,C.byref(p),C.byref(n)),'native architecture')
         if p.value or n.value not in (0x8664,0xaa64):raise PermissionError('Native x64/ARM64 required')
         self.arch=n.value
+        self.child_image=str(Path(sys.executable).with_name('pythonw.exe'))
+        if not Path(self.child_image).is_file():raise PermissionError('Exact staged GUI-subsystem interpreter absent')
         self.close=bind(k,'CloseHandle',B,P);self.wait=bind(k,'WaitForSingleObject',D,P,D)
         self.query=bind(k,'QueryInformationJobObject',B,P,C.c_int,P,D,P)
         self.term=bind(k,'TerminateJobObject',B,P,D)
@@ -60,8 +62,8 @@ class API:
         return {int(x.pids[i]) for i in range(x.listed)}
     def spawn(self,args,job):
         si=SI();si.cb=C.sizeof(si);pi=PI()
-        command=C.create_unicode_buffer(subprocess.list2cmdline([sys.executable,'-I','-S','-B',*args]))
-        ok(self.create(sys.executable,command,None,None,False,0x4|0x08000000,None,None,C.byref(si),C.byref(pi)),'suspended exact child')
+        command=C.create_unicode_buffer(subprocess.list2cmdline([self.child_image,'-I','-S','-B',*args]))
+        ok(self.create(self.child_image,command,None,None,False,0x4|0x08000000,None,None,C.byref(si),C.byref(pi)),'suspended exact child')
         try:
             ok(bind(self.k,'AssignProcessToJobObject',B,P,P)(job,pi.process),'assign suspended child')
             if not self.contains(pi.process,job):raise RuntimeError('job membership mismatch')
@@ -123,7 +125,7 @@ def guardian(base,arch):
         # Verify the executable identity returned by the kernel. Do not trust a PID alone.
         buf=C.create_unicode_buffer(32768);size=D(len(buf))
         ok(bind(a.k,'QueryFullProcessImageNameW',B,P,D,W,C.POINTER(D))(worker,0,buf,C.byref(size)),'worker image path')
-        if os.path.normcase(os.path.normpath(buf.value))!=os.path.normcase(os.path.normpath(sys.executable)):raise RuntimeError('worker image mismatch')
+        if os.path.normcase(os.path.normpath(buf.value))!=os.path.normcase(os.path.normpath(a.child_image)):raise RuntimeError('worker image mismatch')
         ok(a.kill(pi.process,73),'terminate controller')
         if a.wait(pi.process,10000)!=0:raise RuntimeError('controller did not retire')
         a.reap(pi,already_terminated=True);pi=None

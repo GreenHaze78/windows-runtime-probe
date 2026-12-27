@@ -95,6 +95,7 @@ try {
     foreach($f in Get-ChildItem -LiteralPath $py -File | Where-Object {$_.Extension -in '.exe','.dll','.pyd'}) { Verify-PE $f.FullName }
     $exe=Join-Path $py 'python.exe'
     Verify-Publisher $exe 'Python Software Foundation'
+    Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
     Verify-Publisher (Join-Path $py 'python314.dll') 'Python Software Foundation'
 
     $expected=if($arch -eq 'x64') {'8664'} else {'aa64'}

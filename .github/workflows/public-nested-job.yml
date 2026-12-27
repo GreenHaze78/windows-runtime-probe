@@ -22,8 +22,8 @@ jobs:
           PROBE_ARCH: x64
         run: |
           $ErrorActionPreference='Stop'
-          if((Get-FileHash -LiteralPath 'nested_job_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8522d1b3a793135037c38a92bac66327252ef49dbc1484996ae7943101bf61ef'){throw 'Source pin mismatch'}
-          if((Get-FileHash -LiteralPath 'nested_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '54e092abf33df1abedef807a342e0b35a7a0fc1e98bf8d9e30a5402a39fa5504'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'nested_job_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3ad789b08cf4fde0b16ad5d5cf441c127ee3cf0807241c33f0a1e1ed7a181be8'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'nested_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6022293dd14a72ad4161fd16dbf913d4020706b0910ea941e0be047b660c5b1d'){throw 'Source pin mismatch'}
           & ./nested_stage.ps1
   arm64:
     if: github.event.repository.visibility == 'public'
@@ -40,6 +40,6 @@ jobs:
           PROBE_ARCH: arm64
         run: |
           $ErrorActionPreference='Stop'
-          if((Get-FileHash -LiteralPath 'nested_job_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8522d1b3a793135037c38a92bac66327252ef49dbc1484996ae7943101bf61ef'){throw 'Source pin mismatch'}
-          if((Get-FileHash -LiteralPath 'nested_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '54e092abf33df1abedef807a342e0b35a7a0fc1e98bf8d9e30a5402a39fa5504'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'nested_job_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3ad789b08cf4fde0b16ad5d5cf441c127ee3cf0807241c33f0a1e1ed7a181be8'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'nested_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6022293dd14a72ad4161fd16dbf913d4020706b0910ea941e0be047b660c5b1d'){throw 'Source pin mismatch'}
           & ./nested_stage.ps1
