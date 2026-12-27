@@ -106,6 +106,17 @@ def guardian(base,arch):
             if active==2 and members=={pi.pid,wid}:break
             time.sleep(.05)
         print('PUBLIC_NESTED_CENSUS',active,len(members),pi.pid in members,wid in members,flush=True)
+        unexplained=[]
+        for pid in sorted(members-{pi.pid,wid}):
+            h=bind(a.k,'OpenProcess',P,D,B,D)(0x101000,False,pid)
+            if not h:
+                unexplained.append({'query_error':C.get_last_error()});continue
+            try:
+                b=C.create_unicode_buffer(32768);z=D(len(b))
+                success=bind(a.k,'QueryFullProcessImageNameW',B,P,D,W,C.POINTER(D))(h,0,b,C.byref(z))
+                unexplained.append({'image_basename':Path(b.value).name if success else None,'alive':a.wait(h,0)==258,'actual_outer_membership':a.contains(h,outer),'query_error':0 if success else C.get_last_error()})
+            finally:ok(a.close(h),'close diagnostic observation')
+        print('PUBLIC_UNEXPLAINED_NESTED_MEMBERS',json.dumps(unexplained,sort_keys=True),flush=True)
         if wid==pi.pid or active!=2 or members!={pi.pid,wid}:raise RuntimeError('independent outer job does not include exact inner worker')
         worker=ok(bind(a.k,'OpenProcess',P,D,B,D)(0x101000,False,wid),'observe actual worker')
         if not a.contains(worker,outer) or a.wait(worker,0)!=258:raise RuntimeError('worker not live/outer job member')

@@ -22,7 +22,7 @@ jobs:
           PROBE_ARCH: x64
         run: |
           $ErrorActionPreference='Stop'
-          if((Get-FileHash -LiteralPath 'nested_job_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '59a77826458f22d8402d770411c37401a801b6e96b79b2d9586c65de0946d648'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'nested_job_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8522d1b3a793135037c38a92bac66327252ef49dbc1484996ae7943101bf61ef'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'nested_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '54e092abf33df1abedef807a342e0b35a7a0fc1e98bf8d9e30a5402a39fa5504'){throw 'Source pin mismatch'}
           & ./nested_stage.ps1
   arm64:
@@ -40,6 +40,6 @@ jobs:
           PROBE_ARCH: arm64
         run: |
           $ErrorActionPreference='Stop'
-          if((Get-FileHash -LiteralPath 'nested_job_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '59a77826458f22d8402d770411c37401a801b6e96b79b2d9586c65de0946d648'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'nested_job_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8522d1b3a793135037c38a92bac66327252ef49dbc1484996ae7943101bf61ef'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'nested_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '54e092abf33df1abedef807a342e0b35a7a0fc1e98bf8d9e30a5402a39fa5504'){throw 'Source pin mismatch'}
           & ./nested_stage.ps1
