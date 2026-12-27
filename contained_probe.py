@@ -194,7 +194,7 @@ def exact_inventory(root):
     expected_count=35 if '_remote_debugging.pyd' not in python and 'vcruntime140_1.dll' not in python else 36
     if len(python)!=expected_count or '_remote_debugging.pyd' in python or not {'pythonw.exe','python.exe','python314.dll','python314._pth','python314.zip','_zstd.pyd'}<=python:
         raise RuntimeError('Unexpected exact official interpreter inventory')
-    if runtime:raise RuntimeError('Unexpected extra native runtime')
+    if runtime!={'onnxruntime.dll','onnxruntime-genai.dll','onnxruntime_providers_shared.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll'}:raise RuntimeError('Unexpected runtime file set')
     return {'python/'+n for n in python}|{'runtime/'+n for n in runtime}
 def verify_runtime_receipt(k,root,receipt,loaded):
     root=Path(root)
@@ -297,11 +297,44 @@ def child(entries,secret,ip,appdata,root,nonce):
     if entries:raise RuntimeError('No model section expected')
     root=Path(root)
     seen=check_child(root/'python',frame['system'])
-    result={'system_images':len(seen),'all_system_images_approved':True,'images':seen,'parent_bound_direct_handle_proof':True}
+    # Discovery only: exact published runtime, no model or application. The
+    # child remains confined; newly observed system DLLs are not admitted to
+    # a production receipt. The parent verifies their exact identities and
+    # Microsoft protected signatures after the observation.
+    keep=load_exact_crt(k,root,receipt,lane)
+    for name in ('onnxruntime.dll','onnxruntime-genai.dll'):
+        lib=C.WinDLL(str(root/'runtime'/name),winmode=0x100|0x800)
+        exact_loaded_module(k,root,'runtime/'+name,receipt,lib._handle)
+        keep.append(lib)
+    from public_system_receipt import modules
+    from public_system_proof import FileInfo as SystemInfo,UNSAFE as SYS_UNSAFE
+    buf=C.create_unicode_buffer(1024);n=bind(k,'GetSystemDirectoryW',D,W,D)(buf,len(buf))
+    if not 0<n<len(buf):raise RuntimeError('System folder unknown')
+    system_root=Path(buf.value);rows=modules(k);observed={}
+    for _,path in rows:
+        path=Path(path)
+        if path.parent in (root/'python',root/'runtime'):
+            if (('python/' if path.parent==root/'python' else 'runtime/')+path.name).casefold() not in {n.casefold() for n in receipt}:raise RuntimeError('Unexpected app-local image')
+            continue
+        if path.parent!=system_root:raise RuntimeError('Image outside exact local or System32 roots')
+        name=path.name.casefold()
+        if name in observed or not name.endswith('.dll'):raise RuntimeError('Unexpected system image name')
+        h=direct_file(k,path)
+        try:
+            info=SystemInfo();require(bind(k,'GetFileInformationByHandle',B,P,C.POINTER(SystemInfo))(h,C.byref(info)),'system image identity')
+            if info.attrs&(SYS_UNSAFE|16) or not info.links or not(info.id_high|info.id_low):raise RuntimeError('Unordinary system file')
+            ident=[info.attrs,info.serial,info.id_high,info.id_low,info.links,info.size_high,info.size_low,info.write.hi,info.write.lo]
+            size=(ident[5]<<32)|ident[6]
+            if not 0<size<=128*1024**2:raise RuntimeError('System image extent')
+            observed[name]={'identity':ident,'sha256':handle_hash(k,h,size)}
+        finally:require(bind(k,'CloseHandle',B,P)(h),'close observed system file')
+    if rows!=modules(k):raise RuntimeError('Loaded module inventory changed')
+    if not set(seen)<=set(observed):raise RuntimeError('Baseline image disappeared')
+    result={'system_images':len(observed),'baseline_proven':len(seen),'observed':observed,'discovery_only':True}
     verify_runtime_receipt(k,root,receipt,True)
     child_output('PUBLIC_SYSTEM_CLOSURE_RESULT '+json.dumps(result))
     child_output('PUBLIC_SYSTEM_SESSION_CLEAN_SHUTDOWN')
-    child_output(json.dumps(observations|{'non_granted_file_denied':True,'direct_tcp_denied':True,'system_complete':True}))
+    child_output(json.dumps(observations|{'non_granted_file_denied':True,'direct_tcp_denied':True,'system_discovery_complete':True}))
 
 def parent(root):
     k,a,u=api();root=Path(root).resolve(strict=True);app=root/'python';code=root/'code';exe=app/'pythonw.exe';script=code/'contained_probe.py'
@@ -478,9 +511,23 @@ def parent(root):
       for line in lines:
           if line.startswith('PUBLIC_ACTUAL_LOADED_SYSTEM '):print(line,flush=True)
       result=json.loads(lines[-1])
-      for field in ('non_granted_file_denied','direct_tcp_denied','system_complete','appcontainer','profile_environment_matches'):
+      for field in ('non_granted_file_denied','direct_tcp_denied','system_discovery_complete','appcontainer','profile_environment_matches'):
           if result.get(field) is not True:raise RuntimeError('Missing witness: '+field)
       if result['capability_count']!=0:raise RuntimeError('Unexpected child capability count')
+      discovery=json.loads(next(line.split(' ',1)[1] for line in lines if line.startswith('PUBLIC_SYSTEM_CLOSURE_RESULT ')))
+      observed=discovery['observed'];names=tuple(sorted(observed));print('PUBLIC_OBSERVED_OS_NAMES '+json.dumps(names),flush=True)
+      if not 1<=len(names)<=128:raise RuntimeError('System discovery bound')
+      refused=[]
+      for name,row in observed.items():
+          try:
+              proof=witness.v.verify(name,loaded_scope=names,expected_identity=tuple(row['identity']))
+              ok=proof['approved'] and proof.get('embeddedStatus')=='0x0' and proof.get('sha256')==row['sha256']
+              print('PUBLIC_OBSERVED_SIGNATURE '+json.dumps({'name':name,'verified':ok,'embedded':proof.get('embeddedStatus'),'catalog':proof.get('catalogStatus')}),flush=True)
+              if not ok:refused.append(name)
+          except (OSError,ValueError,PermissionError) as exc:
+              refused.append(name);print('PUBLIC_OBSERVED_REFUSED '+json.dumps({'name':name,'kind':type(exc).__name__}),flush=True)
+      print('PUBLIC_OS_DISCOVERY_RESULT '+json.dumps({'names':names,'not_embedded_verified':refused,'missing_from_baseline':sorted(set(names)-set(system)),'discovery_only':True}),flush=True)
+      if refused:raise RuntimeError('One or more loaded OS images failed the strict proof')
       print('PUBLIC_CHILD_EVIDENCE '+json.dumps(result),flush=True)
       print('PUBLIC_JOB_EXIT '+json.dumps({'exit':0,'total':stats.total,'active':stats.active}),flush=True)
     finally:

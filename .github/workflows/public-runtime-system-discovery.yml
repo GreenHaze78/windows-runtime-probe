@@ -1,0 +1,61 @@
+name: Public native DLL system image discovery
+on:
+  push:
+    branches: [public-runtime-system-discovery]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Discover loaded system images of exact public CPU libraries
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=@{
+            'contained_probe.py'='0a0630038371523fdb7a57a31d83bcfa06fee61c38d738feb674fb22bf857622'
+            'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
+            'public_system_receipt.py'='161be9d33ced3747e23d24337375f17fb7816bc73b617562ed472baa0cb08d64'
+            'inspect_pe.py'='741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
+            'vc_stage.py'='03fca14bd2a64524b592de000e09c3342b1ce377ce4220e168b0cb0b62e77db4'
+            'stage-x64.ps1'='f03ff4c427919a4e9e9fea3464afd47e1acc80980c6cec7e78425984be034d2c'
+            'stage-arm64.ps1'='3027c12a062542430a2a9a11680adc7d8a0eec8d093b8d229d81f3c2f540e04f'
+          }
+          foreach($n in $pins.Keys){if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public source hash mismatch'}}
+          & ./stage-x64.ps1
+  arm64:
+    if: github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Discover loaded system images of exact public CPU libraries
+        shell: pwsh
+        env:
+          PROBE_ARCH: arm64
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=@{
+            'contained_probe.py'='0a0630038371523fdb7a57a31d83bcfa06fee61c38d738feb674fb22bf857622'
+            'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
+            'public_system_receipt.py'='161be9d33ced3747e23d24337375f17fb7816bc73b617562ed472baa0cb08d64'
+            'inspect_pe.py'='741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
+            'vc_stage.py'='03fca14bd2a64524b592de000e09c3342b1ce377ce4220e168b0cb0b62e77db4'
+            'stage-x64.ps1'='f03ff4c427919a4e9e9fea3464afd47e1acc80980c6cec7e78425984be034d2c'
+            'stage-arm64.ps1'='3027c12a062542430a2a9a11680adc7d8a0eec8d093b8d229d81f3c2f540e04f'
+          }
+          foreach($n in $pins.Keys){if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public source hash mismatch'}}
+          & ./stage-arm64.ps1
