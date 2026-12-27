@@ -4,7 +4,7 @@ job and one inert worker. No breakaway permitted. Controller is killed only
 after the outer guardian independently sees both members. Only fixture
 processes are affected. Tests nested Job semantics, not AppContainer inference.
 """
-import ctypes as C,os,sys,time,json,subprocess
+import ctypes as C,os,sys,time,json,subprocess,threading,secrets
 from pathlib import Path
 P=C.c_void_p;D=C.c_uint32;B=C.c_int32;W=C.c_wchar_p;S=C.c_size_t
 class BASIC(C.Structure):
@@ -15,6 +15,10 @@ class ACCOUNTING(C.Structure):
     _fields_=[('times',C.c_int64*4),('faults',D),('total',D),('active',D),('terminated',D)]
 class SI(C.Structure):
     _fields_=[('cb',D),('reserved',W),('desktop',W),('title',W),*[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],('show',C.c_ushort),('reserved2len',C.c_ushort),('reserved2',P),('stdin',P),('stdout',P),('stderr',P)]
+class SA(C.Structure):
+    _fields_=[('length',D),('descriptor',P),('inherit',B)]
+class SIEX(C.Structure):
+    _fields_=[('si',SI),('attributes',P)]
 class PI(C.Structure):
     _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
 class LIST(C.Structure):
@@ -24,6 +28,62 @@ def bind(lib,n,ret,*args):
 def ok(v,label):
     if not v:raise OSError(C.get_last_error(),label)
     return v
+class Pipes:
+    def __init__(self,k):
+        self.k=k;self.close=bind(k,'CloseHandle',B,P);self.live=set();self.child=[];self.parent=[];self.initialized=False
+        try:
+            sec=SA(C.sizeof(SA),None,True)
+            create=bind(k,'CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
+            setinfo=bind(k,'SetHandleInformation',B,P,D,D);getinfo=bind(k,'GetHandleInformation',B,P,C.POINTER(D))
+            for reads in (False,True,True):
+                r=P();w=P();ok(create(C.byref(r),C.byref(w),C.byref(sec),0),'pipe')
+                self.live.update((r.value,w.value));parent,child=(r.value,w.value) if reads else (w.value,r.value)
+                ok(setinfo(parent,1,0),'parent no inherit')
+                for h,inherit in ((parent,False),(child,True)):
+                    flags=D();ok(getinfo(h,C.byref(flags)),'handle flags')
+                    if bool(flags.value&1)!=inherit or bind(k,'GetFileType',D,P)(h)!=3:raise ValueError('pipe handle type/inheritance')
+                self.parent.append(parent);self.child.append(child)
+            if len(self.live)!=6:raise ValueError('distinct handles')
+            init=bind(k,'InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S))
+            update=bind(k,'UpdateProcThreadAttribute',B,P,D,S,P,S,P,P)
+            n=S();init(None,1,0,C.byref(n))
+            if not 1<=n.value<=65536:raise ValueError('attribute size')
+            self.attrs=C.create_string_buffer(n.value);ok(init(self.attrs,1,0,C.byref(n)),'attribute list');self.initialized=True
+            self.handles=(P*3)(*self.child)
+            ok(update(self.attrs,0,0x00020002,self.handles,C.sizeof(self.handles),None,None),'exact three child pipes')
+            self.si=SIEX();self.si.si.cb=C.sizeof(SIEX);self.si.si.flags=0x100
+            self.si.si.stdin,self.si.si.stdout,self.si.si.stderr=self.child;self.si.attributes=C.cast(self.attrs,P)
+        except BaseException:self.finish();raise
+    def release(self,h):
+        if h in self.live:ok(self.close(h),'close exact pipe');self.live.remove(h)
+    def after_create(self):
+        for h in self.child:self.release(h)
+        if self.initialized:bind(self.k,'DeleteProcThreadAttributeList',None,P)(self.attrs);self.initialized=False
+    def finish(self):
+        self.after_create()
+        for h in tuple(self.live):self.release(h)
+    def send(self,h,data):
+        if not 1<=len(data)<=4096:raise ValueError('pipe message bound')
+        at=0
+        while at<len(data):
+            n=D();ok(bind(self.k,'WriteFile',B,P,P,D,C.POINTER(D),P)(h,C.create_string_buffer(data[at:]),len(data)-at,C.byref(n),None),'pipe write')
+            if not 0<n.value<=len(data)-at:raise ValueError('pipe write length')
+            at+=n.value
+    def read_line(self,h):
+        data=bytearray()
+        while len(data)<4096:
+            n=D();buf=C.create_string_buffer(1)
+            if not bind(self.k,'ReadFile',B,P,P,D,C.POINTER(D),P)(h,buf,1,C.byref(n),None):
+                if C.get_last_error()==109:break
+                raise OSError(C.get_last_error(),'pipe read')
+            if n.value!=1:break
+            data.extend(buf.raw[:1])
+            if data.endswith(b'\n'):return bytes(data)
+        raise ValueError('torn or oversized frame')
+    def eof(self,h):
+        n=D();b=C.create_string_buffer(1)
+        res=bind(self.k,'ReadFile',B,P,P,D,C.POINTER(D),P)(h,b,1,C.byref(n),None)
+        return (not res and C.get_last_error()==109) or (res and n.value==0)
 class API:
     def __init__(self):
         if sys.platform!='win32' or C.sizeof(P)!=8:raise PermissionError('Native Windows only')
@@ -40,7 +100,7 @@ class API:
         self.term=bind(k,'TerminateJobObject',B,P,D)
         self.kill=bind(k,'TerminateProcess',B,P,D)
         self.member=bind(k,'IsProcessInJob',B,P,P,C.POINTER(B))
-        self.create=bind(k,'CreateProcessW',B,W,W,P,P,B,D,P,W,C.POINTER(SI),C.POINTER(PI))
+        self.create=bind(k,'CreateProcessW',B,W,W,P,P,B,D,P,W,P,C.POINTER(PI))
     def job(self,limit,aggregate):
         h=ok(bind(self.k,'CreateJobObjectW',P,P,W)(None,None),'create job')
         try:
@@ -60,12 +120,14 @@ class API:
         x=LIST();ok(self.query(job,3,C.byref(x),C.sizeof(x),None),'process list')
         if x.assigned!=x.listed or x.listed>8:raise RuntimeError('bounded exact job list mismatch')
         return {int(x.pids[i]) for i in range(x.listed)}
-    def spawn(self,args,job,*,console_controller=False):
+    def spawn(self,args,job,*,console_controller=False,pipes=None):
         si=SI();si.cb=C.sizeof(si);pi=PI()
         image=str(Path(sys.executable).with_name('python.exe')) if console_controller else self.child_image
         flags=0x4|(0x8 if console_controller else 0x08000000)
         command=C.create_unicode_buffer(subprocess.list2cmdline([image,'-I','-S','-B',*args]))
-        ok(self.create(image,command,None,None,False,flags,None,None,C.byref(si),C.byref(pi)),'suspended exact child')
+        if pipes is not None:flags|=0x00080000
+        ok(self.create(image,command,None,None,pipes is not None,flags,None,None,C.byref(pipes.si if pipes is not None else si),C.byref(pi)),'suspended exact child')
+        if pipes is not None:pipes.after_create()
         try:
             ok(bind(self.k,'AssignProcessToJobObject',B,P,P)(job,pi.process),'assign suspended child')
             if not self.contains(pi.process,job):raise RuntimeError('job membership mismatch')
@@ -79,14 +141,21 @@ class API:
         if not already_terminated and self.wait(pi.process,0)==258:ok(self.kill(pi.process,97),'stop exact owned process')
         if self.wait(pi.process,10000)!=0:raise RuntimeError('process not reaped')
         ok(self.close(pi.thread),'close thread');ok(self.close(pi.process),'close process')
-def controller(ready):
+def controller():
     a=API();job=a.job(1,False);pi=None
+    k=a.k;get=bind(k,'GetStdHandle',P,D);kind=bind(k,'GetFileType',D,P)
+    hs=[get(x&0xffffffff) for x in (-10,-11,-12)]
+    if len(set(hs))!=3 or any(not h or kind(h)!=3 for h in hs):raise ValueError('exact three inherited pipes')
+    raw=sys.stdin.buffer.readline(4097)
+    if not raw.endswith(b'\n') or len(raw)>4096:raise ValueError('challenge extent')
+    challenge=json.loads(raw)
+    if set(challenge)!={'op','nonce'} or challenge['op']!='fixture' or len(challenge['nonce'])!=32:raise ValueError('challenge shape')
     try:
         pi=a.spawn(['-c','import time;time.sleep(90)'],job)
         # Independently witness inner membership before publishing a narrow
         # non-authoritative readiness hint. Outer guardian verifies actual job list.
         if a.counts(job)!=1 or a.pids(job)!={pi.pid}:raise RuntimeError('inner job census')
-        with Path(ready).open('x',encoding='ascii') as f:f.write(str(pi.pid));f.flush();os.fsync(f.fileno())
+        sys.stdout.write(json.dumps({'op':'ready','nonce':challenge['nonce'],'worker':pi.pid})+'\n');sys.stdout.flush()
         time.sleep(90)
     finally:
         if pi:a.reap(pi)
@@ -94,17 +163,20 @@ def controller(ready):
 def guardian(base,arch):
     a=API()
     if a.arch!=arch:raise PermissionError('Unexpected runner architecture')
-    base=Path(base);base.mkdir(exist_ok=False);ready=base/'ready.txt'
+    base=Path(base);base.mkdir(exist_ok=False);pipes=Pipes(a.k)
     outer=a.job(2,True);pi=None;worker=None
     try:
-        pi=a.spawn([str(Path(__file__).resolve()),'--controller',str(ready)],outer,console_controller=True)
-        for _ in range(200):
-            if ready.is_file():break
-            if a.wait(pi.process,0)==0:raise RuntimeError('controller exited before nested job')
-            time.sleep(.05)
-        raw=ready.read_bytes()
-        if len(raw)>20 or not raw.isdigit():raise RuntimeError('bad readiness hint')
-        wid=int(raw)
+        pi=a.spawn([str(Path(__file__).resolve()),'--controller'],outer,console_controller=True,pipes=pipes)
+        nonce=secrets.token_hex(16);pipes.send(pipes.parent[0],(json.dumps({'op':'fixture','nonce':nonce})+'\n').encode());pipes.release(pipes.parent[0])
+        received=[];fail=[]
+        def drain():
+            try:received.append(pipes.read_line(pipes.parent[1]))
+            except BaseException as exc:fail.append(type(exc).__name__)
+        t=threading.Thread(target=drain,daemon=True);t.start();t.join(10)
+        if t.is_alive() or fail or len(received)!=1:raise RuntimeError('bounded controller response missing')
+        response=json.loads(received[0])
+        if set(response)!={'op','nonce','worker'} or response['op']!='ready' or response['nonce']!=nonce or type(response['worker']) is not int:raise RuntimeError('controller nonce mismatch')
+        wid=response['worker']
         for _ in range(100):
             active=a.counts(outer);members=a.pids(outer)
             if active==2 and members=={pi.pid,wid}:break
@@ -141,14 +213,15 @@ def guardian(base,arch):
             if a.counts(outer)==0 and not a.pids(outer):break
             time.sleep(.05)
         if a.counts(outer)!=0 or a.pids(outer):raise RuntimeError('outer job not zero')
-        print(json.dumps({'result':'PASS_PUBLIC_DETACHED_CONTROLLER_NESTED_JOB','native_machine':hex(a.arch),'outer_exact_membership_before':2,'inner_kill_on_close':inner_kill,'outer_active_after':0,'outer_pid_list_empty':True,'outer_job_commit_limit':7*1024**3,'inner_process_commit_limit':6*1024**3,'detached_console_controller':True,'appcontainer_worker_qualified':False,'production_admitted':False},sort_keys=True))
+        if not pipes.eof(pipes.parent[1]) or not pipes.eof(pipes.parent[2]):raise RuntimeError('controller pipe EOF or stderr mismatch')
+        print(json.dumps({'result':'PASS_PUBLIC_GUARDIAN_PIPE_NESTED_JOB','three_distinct_inherited_pipes':True,'nonce_roundtrip':True,'pipe_eof':True,'native_machine':hex(a.arch),'outer_exact_membership_before':2,'inner_kill_on_close':inner_kill,'outer_active_after':0,'outer_pid_list_empty':True,'outer_job_commit_limit':7*1024**3,'inner_process_commit_limit':6*1024**3,'detached_console_controller':True,'appcontainer_worker_qualified':False,'production_admitted':False},sort_keys=True))
     finally:
         if a.counts(outer):ok(a.term(outer,75),'retire owned outer job')
         if pi:a.reap(pi,already_terminated=True)
         if worker:
             if a.wait(worker,10000)!=0:raise RuntimeError('worker still live')
             ok(a.close(worker),'close observation')
-        ok(a.close(outer),'close outer job')
+        ok(a.close(outer),'close outer job');pipes.finish()
 if __name__=='__main__':
-    if sys.argv[1]=='--controller':controller(sys.argv[2])
+    if sys.argv[1]=='--controller':controller()
     else:guardian(sys.argv[1],int(sys.argv[2],16))

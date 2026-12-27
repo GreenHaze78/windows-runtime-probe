@@ -1,0 +1,45 @@
+name: Public guarded controller pipe and nested Job
+on:
+  push:
+    branches: [public-guardian-pipe-job]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native guardian pipe fixture
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: |
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash -LiteralPath 'guardian_pipe_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'guardian_pipe_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9d988558b2d453e4eed4cc13b9bcecd4d3552944a867a20baa7034c4584cae6d'){throw 'Source pin mismatch'}
+          & ./guardian_pipe_stage.ps1
+  arm64:
+    if: github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native guardian pipe fixture
+        shell: pwsh
+        env:
+          PROBE_ARCH: arm64
+        run: |
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash -LiteralPath 'guardian_pipe_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'guardian_pipe_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9d988558b2d453e4eed4cc13b9bcecd4d3552944a867a20baa7034c4584cae6d'){throw 'Source pin mismatch'}
+          & ./guardian_pipe_stage.ps1
