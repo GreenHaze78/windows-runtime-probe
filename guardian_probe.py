@@ -183,20 +183,29 @@ def main(base,expected):
             if bind(k,'ResumeThread',D,P)(pi.thread)==0xffffffff:raise OSError(C.get_last_error(),'resume')
             return pi
         controller=child();worker=child()
-        if census(job).active!=2:raise RuntimeError('two live processes required')
+        before=census(job);print('PUBLIC_JOB_BEFORE',before.total,before.active,before.terminated,flush=True)
+        if before.active!=2:raise RuntimeError('two live processes required')
         ok(kill(controller.process,73),'force controller termination')
         if wait(controller.process,10000)!=0 or wait(worker.process,0)!=258:raise RuntimeError('controller did not die independently')
+        code=D();ok(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(controller.process,C.byref(code)),'controller exit code')
+        if code.value!=73:raise RuntimeError('controller forced exit differs')
+        ok(close(controller.thread),'close terminated controller thread');controller.thread=None
+        ok(close(controller.process),'close terminated controller process');controller.process=None
         for _ in range(100):
             if census(job).active==1:break
             time.sleep(.05)
-        if census(job).active!=1:raise RuntimeError('independent remaining worker not proven')
+        mid=census(job);print('PUBLIC_JOB_AFTER_CONTROLLER',mid.total,mid.active,mid.terminated,flush=True)
+        if mid.active!=1:raise RuntimeError('independent remaining worker not proven')
         log('controller_dead_worker_alive')
         ok(term(job,74),'guardian terminates retained job')
         if wait(worker.process,10000)!=0:raise RuntimeError('worker not retired')
+        ok(close(worker.thread),'close terminated worker thread');worker.thread=None
+        ok(close(worker.process),'close terminated worker process');worker.process=None
         for _ in range(100):
             if census(job).active==0:break
             time.sleep(.05)
-        if census(job).active!=0:raise RuntimeError('live job prevents restoration')
+        final=census(job);print('PUBLIC_JOB_AFTER_WORKER',final.total,final.active,final.terminated,flush=True)
+        if final.active!=0:raise RuntimeError('live job prevents restoration')
         log('job_zero')
         if identity(h)!=fid:raise RuntimeError('fixture identity changed')
         if snap(h)!=now:raise RuntimeError('unexpected descriptor changed')
@@ -215,16 +224,23 @@ def main(base,expected):
         print(json.dumps({'result':'PASS_PUBLIC_CONTROLLER_LOSS','native_machine':hex(n.value),'controller_forced_exit':True,'worker_alive_after_controller':True,'job_zero':True,'exact_acl_restored':True,'owned_profile_delete_success':True,'profile_folder_removed':True,'enumeration_before':before_enum,'enumeration_during':during_enum,'enumeration_after':after_enum,'appcontainer_worker_exercised':False,'guardian_death_qualified':False},sort_keys=True),flush=True)
     finally:
         # Fail closed: even on assertion failure, reap only handles created here.
+        if job and census(job).active:ok(term(job,75),'stop exact owned job')
         for pi in children:
-            if wait(pi.process,0)==258:ok(kill(pi.process,75),'stop owned inert child')
-            if wait(pi.process,10000)!=0:raise RuntimeError('owned child still running')
-        if job and census(job).active!=0:raise RuntimeError('unexpected active job')
+            if pi.process:
+                if wait(pi.process,0)==258:ok(kill(pi.process,75),'stop owned inert child')
+                if wait(pi.process,10000)!=0:raise RuntimeError('owned child still running')
+                if pi.thread:ok(close(pi.thread),'close terminated thread');pi.thread=None
+                ok(close(pi.process),'close terminated process');pi.process=None
+        if job:
+            for _ in range(100):
+                if census(job).active==0:break
+                time.sleep(.05)
+            if census(job).active!=0:raise RuntimeError('unexpected active job')
         if h and changed and baseline is not None and identity(h)==fid:
             writeacl(h,baseline[3])
             if snap(h)!=baseline:raise RuntimeError('emergency fixture restoration failed')
         if owned and not deletion_attempted:rc(delete(name),'retire exact owned fixture profile')
         if sid and sidfree(sid):raise RuntimeError('SID release')
-        for pi in children:ok(close(pi.thread),'close child thread');ok(close(pi.process),'close child process')
         if job:ok(close(job),'close job')
         if h and h!=P(-1).value:ok(close(h),'close fixture')
     if not retired:raise RuntimeError('not qualified')

@@ -22,7 +22,7 @@ jobs:
           PROBE_ARCH: x64
         run: |
           $ErrorActionPreference='Stop'
-          if((Get-FileHash -LiteralPath 'guardian_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a8e820c008004dc8bc31dd1a58006f0a4258124ed668a6cf6d78aff409cc03cd'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'guardian_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'caf169bf969a562b9af3230f63e5bb74fcaed33891677e02f033452df08b9498'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3a74aac4ada80f490923ec9c6423967a1c0dda6d55dd02d72f969aa3da6bae0b'){throw 'Source pin mismatch'}
           & ./stage.ps1
   arm64:
@@ -40,6 +40,6 @@ jobs:
           PROBE_ARCH: arm64
         run: |
           $ErrorActionPreference='Stop'
-          if((Get-FileHash -LiteralPath 'guardian_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a8e820c008004dc8bc31dd1a58006f0a4258124ed668a6cf6d78aff409cc03cd'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'guardian_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'caf169bf969a562b9af3230f63e5bb74fcaed33891677e02f033452df08b9498'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3a74aac4ada80f490923ec9c6423967a1c0dda6d55dd02d72f969aa3da6bae0b'){throw 'Source pin mismatch'}
           & ./stage.ps1
