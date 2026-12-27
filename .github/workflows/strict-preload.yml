@@ -31,7 +31,7 @@ jobs:
             'inspect_pe.py'='741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
             'vc_stage.py'='03fca14bd2a64524b592de000e09c3342b1ce377ce4220e168b0cb0b62e77db4'
           }
-          foreach($n in $pins.Keys){if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public source hash mismatch'}}
+          foreach($n in $pins.Keys){if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw ('Public source hash mismatch: '+$n)}}
           & ./stage-x64.ps1
   arm64:
     if: github.event.repository.visibility == 'public'
@@ -57,5 +57,5 @@ jobs:
             'inspect_pe.py'='741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
             'vc_stage.py'='03fca14bd2a64524b592de000e09c3342b1ce377ce4220e168b0cb0b62e77db4'
           }
-          foreach($n in $pins.Keys){if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw 'Public source hash mismatch'}}
+          foreach($n in $pins.Keys){if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw ('Public source hash mismatch: '+$n)}}
           & ./stage-arm64.ps1
