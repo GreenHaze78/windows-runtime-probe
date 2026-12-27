@@ -5,7 +5,7 @@ Job. Controller owns inner Job, not the permission transaction. No model.
 import ctypes as C,sys,os,json,time,secrets,subprocess,threading
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent)) # exact hashed public fixture module directory
-from guardian_pipe_probe import API,Pipes,SIEX,PI,P,D,B,W,S,bind,ok
+from guardian_query_pipe import API,Pipes,SIEX,PI,P,D,B,W,S,LIMIT,bind,ok
 from public_profile_fixture import Fixture,rc
 class CAP(C.Structure):
     _fields_=[('sid',P),('capabilities',P),('count',D),('reserved',D)]
@@ -56,7 +56,17 @@ def controller():
     raw=sys.stdin.buffer.readline(4097)
     if not raw.endswith(b'\n') or len(raw)>4096:raise PermissionError('challenge extent')
     c=json.loads(raw)
-    if set(c)!={'op','nonce','name','runtime','folder'} or c['op']!='fixture' or len(c['nonce'])!=32 or not c['name'].startswith('PublicGuardFixture.'):raise PermissionError('challenge shape')
+    if set(c)!={'op','nonce','name','runtime','folder','query_handle'} or c['op']!='fixture' or len(c['nonce'])!=32 or not c['name'].startswith('PublicGuardFixture.'):raise PermissionError('challenge shape')
+    h=c['query_handle']
+    if type(h) is not int or h<=0 or h in hs:raise PermissionError('exact query-only outer job witness')
+    try:
+        if not a.contains(a.current,h):raise PermissionError('child not in exact outer job')
+        l=LIMIT();ok(a.query(h,9,C.byref(l),C.sizeof(l),None),'query exact outer limits')
+        if l.basic.flags!=0x2000|0x8|0x200 or l.basic.active_limit!=2 or l.jobmem!=7*1024**3:raise PermissionError('outer job limits differ')
+    finally:ok(a.close(h),'close query-only outer handle before any worker startup')
+    sys.stdout.write(json.dumps({'op':'controller-ready','nonce':c['nonce'],'query_closed':True})+'\n');sys.stdout.flush()
+    r=sys.stdin.buffer.readline(4097)
+    if not r.endswith(b'\n') or len(r)>4096 or json.loads(r)!={'op':'guardian-go','nonce':c['nonce']}:raise PermissionError('no exact guardian go')
     exe=Path(c['runtime'])/'pythonw.exe';folder=Path(c['folder'])
     if not exe.is_file() or folder.name.casefold()!='ac':raise PermissionError('exact fixture inputs')
     u=C.WinDLL('userenv',winmode=0x800,use_last_error=True);adv=C.WinDLL('advapi32',winmode=0x800,use_last_error=True);sid=P()
@@ -77,9 +87,20 @@ def guardian(base,arch):
     fixture=Fixture(a,Path(base),Path(sys.executable).parent);outer=None;pipes=None;pi=None;worker=None;zero=False
     try:
         fixture.prepare()
-        outer=a.job(2,True);pipes=Pipes(a.k)
+        outer=a.job(2,True)
+        query=P()
+        ok(bind(a.k,'DuplicateHandle',B,P,P,P,C.POINTER(P),D,B,D)(a.current,outer,a.current,C.byref(query),0x4,True,0),'duplicate JOB_OBJECT_QUERY only')
+        pipes=Pipes(a.k,query.value)
         pi=a.spawn([str(Path(__file__).resolve()),'--controller'],outer,console_controller=True,pipes=pipes)
-        nonce=secrets.token_hex(16);pipes.send(pipes.parent[0],(json.dumps({'op':'fixture','nonce':nonce,'name':fixture.name,'runtime':str(fixture.root),'folder':str(fixture.apppath)})+'\n').encode());pipes.release(pipes.parent[0])
+        nonce=secrets.token_hex(16);pipes.send(pipes.parent[0],(json.dumps({'op':'fixture','nonce':nonce,'name':fixture.name,'runtime':str(fixture.root),'folder':str(fixture.apppath),'query_handle':query.value})+'\n').encode())
+        ready=[];readyfail=[]
+        def read_ready():
+            try:ready.append(pipes.read_line(pipes.parent[1]))
+            except BaseException as e:readyfail.append(type(e).__name__)
+        rt=threading.Thread(target=read_ready,daemon=True);rt.start();rt.join(10)
+        if rt.is_alive() or readyfail or len(ready)!=1 or json.loads(ready[0])!={'op':'controller-ready','nonce':nonce,'query_closed':True}:raise PermissionError('exact query-close handshake unconfirmed')
+        if a.counts(outer)!=1 or a.pids(outer)!={pi.pid} or not a.contains(pi.process,outer):raise PermissionError('guardian pre-worker exact job census')
+        pipes.send(pipes.parent[0],(json.dumps({'op':'guardian-go','nonce':nonce})+'\n').encode());pipes.release(pipes.parent[0])
         result=[];failure=[]
         def read():
             try:result.append(pipes.read_line(pipes.parent[1]))
@@ -115,7 +136,7 @@ def guardian(base,arch):
         if not zero:raise RuntimeError('outer not zero')
         if not pipes.eof(pipes.parent[1]) or not pipes.eof(pipes.parent[2]):raise RuntimeError('pipe EOF/stderr mismatch')
         rows=len(fixture.granted);fixture.retire(zero)
-        print(json.dumps({'result':'PASS_PUBLIC_ACTUAL_APPCONTAINER_CONTROLLER_LOSS','native_machine':hex(arch),'actual_appcontainer':True,'zero_capabilities':True,'owned_outer_members_before':2,'outer_zero':True,'inner_kill_on_close':innerkill,'exact_acl_objects_restored':rows,'owned_profile_deleted':fixture.deleted,'production_admitted':False},sort_keys=True),flush=True)
+        print(json.dumps({'result':'PASS_PUBLIC_QUERY_CLOSED_BEFORE_APPCONTAINER_START','query_only_handle_closed_before_go':True,'native_machine':hex(arch),'actual_appcontainer':True,'zero_capabilities':True,'owned_outer_members_before':2,'outer_zero':True,'inner_kill_on_close':innerkill,'exact_acl_objects_restored':rows,'owned_profile_deleted':fixture.deleted,'production_admitted':False},sort_keys=True),flush=True)
     finally:
         if outer:
             if a.counts(outer):ok(a.term(outer,75),'retire exact outer job')
