@@ -60,10 +60,12 @@ class API:
         x=LIST();ok(self.query(job,3,C.byref(x),C.sizeof(x),None),'process list')
         if x.assigned!=x.listed or x.listed>8:raise RuntimeError('bounded exact job list mismatch')
         return {int(x.pids[i]) for i in range(x.listed)}
-    def spawn(self,args,job):
+    def spawn(self,args,job,*,console_controller=False):
         si=SI();si.cb=C.sizeof(si);pi=PI()
-        command=C.create_unicode_buffer(subprocess.list2cmdline([self.child_image,'-I','-S','-B',*args]))
-        ok(self.create(self.child_image,command,None,None,False,0x4|0x08000000,None,None,C.byref(si),C.byref(pi)),'suspended exact child')
+        image=str(Path(sys.executable).with_name('python.exe')) if console_controller else self.child_image
+        flags=0x4|(0x8 if console_controller else 0x08000000)
+        command=C.create_unicode_buffer(subprocess.list2cmdline([image,'-I','-S','-B',*args]))
+        ok(self.create(image,command,None,None,False,flags,None,None,C.byref(si),C.byref(pi)),'suspended exact child')
         try:
             ok(bind(self.k,'AssignProcessToJobObject',B,P,P)(job,pi.process),'assign suspended child')
             if not self.contains(pi.process,job):raise RuntimeError('job membership mismatch')
@@ -95,7 +97,7 @@ def guardian(base,arch):
     base=Path(base);base.mkdir(exist_ok=False);ready=base/'ready.txt'
     outer=a.job(2,True);pi=None;worker=None
     try:
-        pi=a.spawn([str(Path(__file__).resolve()),'--controller',str(ready)],outer)
+        pi=a.spawn([str(Path(__file__).resolve()),'--controller',str(ready)],outer,console_controller=True)
         for _ in range(200):
             if ready.is_file():break
             if a.wait(pi.process,0)==0:raise RuntimeError('controller exited before nested job')
@@ -139,7 +141,7 @@ def guardian(base,arch):
             if a.counts(outer)==0 and not a.pids(outer):break
             time.sleep(.05)
         if a.counts(outer)!=0 or a.pids(outer):raise RuntimeError('outer job not zero')
-        print(json.dumps({'result':'PASS_PUBLIC_NESTED_JOB_CONTROLLER_LOSS','native_machine':hex(a.arch),'outer_exact_membership_before':2,'inner_kill_on_close':inner_kill,'outer_active_after':0,'outer_pid_list_empty':True,'outer_job_commit_limit':7*1024**3,'inner_process_commit_limit':6*1024**3,'appcontainer_worker_qualified':False,'production_admitted':False},sort_keys=True))
+        print(json.dumps({'result':'PASS_PUBLIC_DETACHED_CONTROLLER_NESTED_JOB','native_machine':hex(a.arch),'outer_exact_membership_before':2,'inner_kill_on_close':inner_kill,'outer_active_after':0,'outer_pid_list_empty':True,'outer_job_commit_limit':7*1024**3,'inner_process_commit_limit':6*1024**3,'detached_console_controller':True,'appcontainer_worker_qualified':False,'production_admitted':False},sort_keys=True))
     finally:
         if a.counts(outer):ok(a.term(outer,75),'retire owned outer job')
         if pi:a.reap(pi,already_terminated=True)
