@@ -1,7 +1,7 @@
-name: Public strict model system closure
+name: Public strict model nested aggregate memory qualification
 on:
   push:
-    branches: [public-model-system-closure]
+    branches: [public-model-outer-commit]
 permissions:
   contents: read
 concurrency:
@@ -16,19 +16,21 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Strict loaded system custody through public CPU model lifecycle
+      - name: Strict public CPU model under detached outer job
         shell: pwsh
         env:
           PROBE_ARCH: x64
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
+            'outer_model_job.py'='3da8dae00eee8815fd538e2ad967514112f9467a318cbd3da8927accd2d6a3c6'
+            'outer_public_helpers.py'='5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe'
             'public_system_receipt.py'='492fc04176bb25d465fc5a3c0b484a61799927d39111b86477abe8058d7f4d1e'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
-            'contained_probe-x64.py'='c56b8bc1414022af65206a39603fe6a4cffe8cce7c1f7df95897bf464b9e28a0'
-            'stage-x64.ps1'='92b70af5e48f186d43a98588b2e1daea4564c657f0fb14fd2511f513d5848d08'
-            'contained_probe-arm64.py'='f146a36005269c28e3e2293bc4a2dc19f650b5ec5ac166fa295671a6ff4c89a3'
-            'stage-arm64.ps1'='0264fc5026e32a5d5c477ee2ab26f58b8a2a60e9df15ebbad9ecce237a5b3ef9'
+            'contained_probe-x64.py'='9a8977e9e0f3e7aae9fffcfd6bb5df1de85bec5b8a9641d54704c50e23631fe1'
+            'stage-x64.ps1'='d43d0bb69fa06cb26f9af80e69d3f1fff8b2fe97dc1b8470564dbec602bc3027'
+            'contained_probe-arm64.py'='dbabb721577561e9a65a90bd818c872d4a676cdc27f94956f26ad10350f6a8e5'
+            'stage-arm64.ps1'='63f41dea74b6b747d229a7dd729bede66b6461bbb6eede0213c694894923289d'
             'buffer_worker.py'='611e7917b11e98aa09f21f1631f58336049b49e8cd68460017468ac398312c8d'
             'inspect_pe.py'='741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
             'model-hashes.json'='1c3aa485ed1f1f3d2f7951227fb0625c2181c5d5f273fef7275097bc1a9b0483'
@@ -47,19 +49,21 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Strict loaded system custody through public CPU model lifecycle
+      - name: Strict public CPU model under detached outer job
         shell: pwsh
         env:
           PROBE_ARCH: arm64
         run: |
           $ErrorActionPreference='Stop'
           $pins=@{
+            'outer_model_job.py'='3da8dae00eee8815fd538e2ad967514112f9467a318cbd3da8927accd2d6a3c6'
+            'outer_public_helpers.py'='5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe'
             'public_system_receipt.py'='492fc04176bb25d465fc5a3c0b484a61799927d39111b86477abe8058d7f4d1e'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
-            'contained_probe-x64.py'='c56b8bc1414022af65206a39603fe6a4cffe8cce7c1f7df95897bf464b9e28a0'
-            'stage-x64.ps1'='92b70af5e48f186d43a98588b2e1daea4564c657f0fb14fd2511f513d5848d08'
-            'contained_probe-arm64.py'='f146a36005269c28e3e2293bc4a2dc19f650b5ec5ac166fa295671a6ff4c89a3'
-            'stage-arm64.ps1'='0264fc5026e32a5d5c477ee2ab26f58b8a2a60e9df15ebbad9ecce237a5b3ef9'
+            'contained_probe-x64.py'='9a8977e9e0f3e7aae9fffcfd6bb5df1de85bec5b8a9641d54704c50e23631fe1'
+            'stage-x64.ps1'='d43d0bb69fa06cb26f9af80e69d3f1fff8b2fe97dc1b8470564dbec602bc3027'
+            'contained_probe-arm64.py'='dbabb721577561e9a65a90bd818c872d4a676cdc27f94956f26ad10350f6a8e5'
+            'stage-arm64.ps1'='63f41dea74b6b747d229a7dd729bede66b6461bbb6eede0213c694894923289d'
             'buffer_worker.py'='611e7917b11e98aa09f21f1631f58336049b49e8cd68460017468ac398312c8d'
             'inspect_pe.py'='741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
             'model-hashes.json'='1c3aa485ed1f1f3d2f7951227fb0625c2181c5d5f273fef7275097bc1a9b0483'
@@ -69,3 +73,4 @@ jobs:
           }
           foreach($n in $pins.Keys){if((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]){throw ('Public source hash mismatch: '+$n)}}
           & ./stage-arm64.ps1
+

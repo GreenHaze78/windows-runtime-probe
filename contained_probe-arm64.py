@@ -338,7 +338,7 @@ def parent(root):
         print('PUBLIC_EXACT_PROFILE_ENVIRONMENT_PREPARED',flush=True)
         icacls=Path(os.environ['SystemRoot'])/'System32/icacls.exe'
         for path,grant in ((root,f'*{sid_text}:(RX)'),(app,f'*{sid_text}:(OI)(CI)(RX)'),(code,f'*{sid_text}:(OI)(CI)(RX)'),(root/'runtime',f'*{sid_text}:(OI)(CI)(RX)')):
-            subprocess.run([str(icacls),str(path),'/grant',grant,'/Q'],check=True,capture_output=True,timeout=10)
+            subprocess.run([str(icacls),str(path),'/grant',grant,'/Q'],check=True,capture_output=True,timeout=10,creationflags=subprocess.DETACHED_PROCESS)
         # Parent retains read-only file handles and section objects through
         # confirmed child exit. Child never receives model directory access.
         pins=json.loads((code/'model-hashes.json').read_text())

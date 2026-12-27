@@ -220,7 +220,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('contained_probe-'+$arch+'.py')) -Destination (Join-Path $code 'contained_probe.py')
     $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
     if($free -lt 8GB){throw 'Resource floor not met before confined inference'}
-    & $exe -I -B (Join-Path $code 'contained_probe.py') $stage
+    & $exe -I -S -B (Join-Path $PSScriptRoot 'outer_model_job.py') (Join-Path $code 'contained_probe.py') $stage
     if($LASTEXITCODE -ne 0){throw 'Contained public inference failed'}
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
