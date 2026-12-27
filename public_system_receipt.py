@@ -27,6 +27,8 @@ class ParentWitness:
         # must not cause an unrelated child requirement. Only successfully
         # verified members enter the receipt; child refuses every unknown.
         names=tuple(["ntdll.dll","kernel32.dll","kernelbase.dll","ucrtbase.dll","ws2_32.dll","rpcrt4.dll","advapi32.dll","msvcrt.dll","sechost.dll","version.dll","bcrypt.dll","bcryptprimitives.dll","ole32.dll","msvcp_win.dll","gdi32.dll","win32u.dll","gdi32full.dll","user32.dll","combase.dll","oleaut32.dll","imm32.dll","crypt32.dll","iphlpapi.dll","userenv.dll","mswsock.dll"])
+        required=(*names,'dbghelp.dll','dxgi.dll','powrprof.dll','setupapi.dll','umpdc.dll','windowscodecs.dll','winhttp.dll')
+        names=(*required,'shell32.dll')
         try:
             for name in names:
                 h=None
@@ -43,7 +45,8 @@ class ParentWitness:
                     print('PUBLIC_PARENT_OS_REFUSED '+name+' '+str(e),flush=True)
                 finally:
                     if h is not None:checked(self.v.k.CloseHandle(h),'Close refused OS image')
-            if not self.held:raise PermissionError('No qualified protected OS receipt')
+            if not set(required)<=set(self.held):raise PermissionError('Required protected OS receipt incomplete')
+            print('PUBLIC_PRELOAD_PROOF '+str(len(self.held)),flush=True)
             self.confirm()
         except BaseException:
             self.close();raise

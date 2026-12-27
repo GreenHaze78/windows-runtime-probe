@@ -297,10 +297,7 @@ def child(entries,secret,ip,appdata,root,nonce):
     if entries:raise RuntimeError('No model section expected')
     root=Path(root)
     seen=check_child(root/'python',frame['system'])
-    # Discovery only: exact published runtime, no model or application. The
-    # child remains confined; newly observed system DLLs are not admitted to
-    # a production receipt. The parent verifies their exact identities and
-    # Microsoft protected signatures after the observation.
+    # Strict preflight: every actual OS module must match a pre-load parent proof.
     keep=load_exact_crt(k,root,receipt,lane)
     for name in ('onnxruntime.dll','onnxruntime-genai.dll'):
         lib=C.WinDLL(str(root/'runtime'/name),winmode=0x100|0x800)
@@ -326,11 +323,14 @@ def child(entries,secret,ip,appdata,root,nonce):
             ident=[info.attrs,info.serial,info.id_high,info.id_low,info.links,info.size_high,info.size_low,info.write.hi,info.write.lo]
             size=(ident[5]<<32)|ident[6]
             if not 0<size<=128*1024**2:raise RuntimeError('System image extent')
-            observed[name]={'identity':ident,'sha256':handle_hash(k,h,size)}
+            actual_hash=handle_hash(k,h,size)
+            proof=frame['system'].get(name)
+            if not proof or proof['identity']!=ident or proof['sha256']!=actual_hash:raise PermissionError('Unproven or mismatched loaded OS image: '+name)
+            observed[name]={'identity':ident,'sha256':actual_hash}
         finally:require(bind(k,'CloseHandle',B,P)(h),'close observed system file')
     if rows!=modules(k):raise RuntimeError('Loaded module inventory changed')
     if not set(seen)<=set(observed):raise RuntimeError('Baseline image disappeared')
-    result={'system_images':len(observed),'baseline_proven':len(seen),'observed':observed,'discovery_only':True}
+    result={'system_images':len(observed),'baseline_proven':len(seen),'observed':observed,'preload_strict':True}
     verify_runtime_receipt(k,root,receipt,True)
     child_output('PUBLIC_SYSTEM_CLOSURE_RESULT '+json.dumps(result))
     child_output('PUBLIC_SYSTEM_SESSION_CLEAN_SHUTDOWN')
@@ -516,7 +516,10 @@ def parent(root):
       if result['capability_count']!=0:raise RuntimeError('Unexpected child capability count')
       discovery=json.loads(next(line.split(' ',1)[1] for line in lines if line.startswith('PUBLIC_SYSTEM_CLOSURE_RESULT ')))
       observed=discovery['observed'];names=tuple(sorted(observed));print('PUBLIC_OBSERVED_OS_NAMES '+json.dumps(names),flush=True)
-      if not 1<=len(names)<=128:raise RuntimeError('System discovery bound')
+      if not 1<=len(names)<=128 or not set(names)<=set(system) or discovery.get('preload_strict') is not True:raise RuntimeError('Strict pre-load receipt mismatch')
+      for name,row in observed.items():
+          if system[name]['identity']!=row['identity'] or system[name]['sha256']!=row['sha256']:raise RuntimeError('Parent/child pre-load identity mismatch')
+      witness.confirm()
       refused=[]
       for name,row in observed.items():
           try:
@@ -526,7 +529,7 @@ def parent(root):
               if not ok:refused.append(name)
           except (OSError,ValueError,PermissionError) as exc:
               refused.append(name);print('PUBLIC_OBSERVED_REFUSED '+json.dumps({'name':name,'kind':type(exc).__name__}),flush=True)
-      print('PUBLIC_OS_DISCOVERY_RESULT '+json.dumps({'names':names,'not_embedded_verified':refused,'missing_from_baseline':sorted(set(names)-set(system)),'discovery_only':True}),flush=True)
+      print('PUBLIC_OS_DISCOVERY_RESULT '+json.dumps({'names':names,'not_embedded_verified':refused,'missing_from_preload':sorted(set(names)-set(system)),'preload_strict':True}),flush=True)
       if refused:raise RuntimeError('One or more loaded OS images failed the strict proof')
       print('PUBLIC_CHILD_EVIDENCE '+json.dumps(result),flush=True)
       print('PUBLIC_JOB_EXIT '+json.dumps({'exit':0,'total':stats.total,'active':stats.active}),flush=True)
