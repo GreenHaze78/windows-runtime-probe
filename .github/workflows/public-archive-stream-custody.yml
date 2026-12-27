@@ -1,0 +1,135 @@
+name: Public archive stream custody qualification
+on:
+  push:
+    paths:
+      - '.github/workflows/public-archive-stream-custody.yml'
+permissions: {}
+jobs:
+  identity:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: X64
+            suffix: amd64
+            machine: '8664'
+            pin: 52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964
+          - runner: windows-11-arm
+            arch: ARM64
+            suffix: arm64
+            machine: 'aa64'
+            pin: e3468b4af2bec7dd6390a271f347213b1a18658b0bf33a9d2b73554a2fba536e
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - name: Verify pinned public interpreter and held archive stream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = Get-CimInstance Win32_OperatingSystem
+          if ($v.TotalVisibleMemorySize -lt 14000000 -or (Get-PSDrive C).Free -lt 1GB) { throw 'Resource floor not met' }
+          if ($env:RUNNER_ARCH -ne '${{ matrix.arch }}') { throw 'Unexpected runner architecture' }
+          $dir = Join-Path $env:RUNNER_TEMP 'generic-archive-custody'
+          New-Item -Type Directory -Path $dir | Out-Null
+          $zip = Join-Path $dir 'python.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-${{ matrix.suffix }}.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -ne '${{ matrix.pin }}') { throw 'Public interpreter archive mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $dir 'python')
+          $py = Join-Path $dir 'python/python.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath $py
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=Python Software Foundation,*') { throw 'Interpreter publisher admission failed' }
+          $code = @'
+          import ctypes as c, ctypes.wintypes as w, os, sys, stat, tempfile, pathlib, msvcrt, json, hashlib
+          assert sys.version_info[:3] == (3,14,11) and sys.platform == 'win32'
+          k=c.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+          k.GetCurrentProcess.restype=w.HANDLE
+          k.IsWow64Process2.argtypes=[w.HANDLE,c.POINTER(w.USHORT),c.POINTER(w.USHORT)]
+          k.IsWow64Process2.restype=w.BOOL
+          a,b=w.USHORT(),w.USHORT()
+          assert k.IsWow64Process2(k.GetCurrentProcess(),c.byref(a),c.byref(b)) and a.value==0 and b.value==0x${{ matrix.machine }}
+          class FileId(c.Structure):
+              _fields_=[('volume',c.c_uint64),('id',c.c_ubyte*16)]
+          class Basic(c.Structure):
+              _fields_=[('created',c.c_int64),('accessed',c.c_int64),('written',c.c_int64),('changed',c.c_int64),('attributes',w.DWORD)]
+          class Standard(c.Structure):
+              _fields_=[('allocation',c.c_int64),('size',c.c_int64),('links',w.DWORD),('pending',c.c_ubyte),('directory',c.c_ubyte)]
+          k.CreateFileW.argtypes=[w.LPCWSTR,w.DWORD,w.DWORD,c.c_void_p,w.DWORD,w.DWORD,w.HANDLE]
+          k.CreateFileW.restype=w.HANDLE
+          k.GetFileInformationByHandleEx.argtypes=[w.HANDLE,c.c_int,c.c_void_p,w.DWORD]
+          k.GetFileInformationByHandleEx.restype=w.BOOL
+          k.GetFinalPathNameByHandleW.argtypes=[w.HANDLE,w.LPWSTR,w.DWORD,w.DWORD]
+          k.GetFinalPathNameByHandleW.restype=w.DWORD
+          k.CloseHandle.argtypes=[w.HANDLE]; k.CloseHandle.restype=w.BOOL
+          def info(h,kind,typ):
+              x=typ()
+              if not k.GetFileInformationByHandleEx(h,kind,c.byref(x),c.sizeof(x)): raise c.WinError(c.get_last_error())
+              return x
+          def snapshot(h):
+              f=info(h,18,FileId); u=info(h,0,Basic); s=info(h,1,Standard)
+              path=c.create_unicode_buffer(32768)
+              n=k.GetFinalPathNameByHandleW(h,path,len(path),0)
+              assert 0<n<len(path)
+              return (f.volume,bytes(f.id).hex(),u.attributes,u.written,u.changed,s.size,s.links,s.pending,s.directory,path.value)
+          fields=('st_dev','st_ino','st_mode','st_size','st_nlink','st_mtime_ns')
+          def values(s):return {x:getattr(s,x) for x in fields}
+          import zipfile
+          root=pathlib.Path(sys.executable).parent
+          archive=root.parent/'python.zip'
+          assert root==pathlib.Path(os.environ['RUNNER_TEMP'])/'generic-archive-custody'/'python'
+          k.GetFileType.argtypes=[w.HANDLE];k.GetFileType.restype=w.DWORD
+          assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+          # Generic, deterministic synthetic archive only.
+          from pathlib import Path
+          parent=root.parent
+          toy=parent/'toy.zip'
+          expected={'one.txt':b'ordinary content','two.bin':bytes(range(256))*1024}
+          with zipfile.ZipFile(toy,'x',compression=zipfile.ZIP_DEFLATED) as z:
+              for n,data in expected.items():z.writestr(n,data)
+          pin=hashlib.sha256(toy.read_bytes()).hexdigest()
+          before=toy.lstat()
+          h=k.CreateFileW(str(toy),0x80000000,1,None,3,0x00200000,None)
+          if h==c.c_void_p(-1).value:raise c.WinError(c.get_last_error())
+          def deny_write_rename():
+              # Independent competing open for write and the OS rename path.
+              wh=k.CreateFileW(str(toy),0x40000000,7,None,3,0x00200000,None)
+              err=c.get_last_error()
+              if wh!=c.c_void_p(-1).value:
+                  k.CloseHandle(wh);raise RuntimeError('Unexpected competing write-open')
+              assert err==32,err
+              try:toy.rename(parent/'renamed.zip')
+              except OSError as exc:assert exc.winerror==32,exc
+              else:raise RuntimeError('Unexpected competing rename')
+          try:
+              ns=snapshot(h)
+              assert k.GetFileType(h)==1 and ns[0] and int(ns[1],16) and not ns[2]&0x400 and ns[5]==before.st_size and ns[6]==1 and not ns[7] and not ns[8]
+              assert os.path.normcase(ns[-1])==os.path.normcase(chr(92)*2+'?'+chr(92)+str(toy))
+              deny_write_rename()
+              with toy.open('rb') as f:
+                  assert values(before)==values(os.fstat(f.fileno()))
+                  assert snapshot(msvcrt.get_osfhandle(f.fileno()))==snapshot(h)==ns
+                  assert hashlib.file_digest(f,'sha256').hexdigest()==pin
+                  f.seek(0)
+                  with zipfile.ZipFile(f) as z:
+                      assert set(z.namelist())==set(expected)
+                      for n in expected:assert z.read(n)==expected[n]
+                      stage=parent/'fresh-output';stage.mkdir()
+                      for n in expected:
+                          deny_write_rename()
+                          with (stage/n).open('xb') as out:out.write(z.read(n))
+                          assert (stage/n).read_bytes()==expected[n]
+                      assert snapshot(msvcrt.get_osfhandle(f.fileno()))==snapshot(h)==ns
+                  f.seek(0)
+                  assert hashlib.file_digest(f,'sha256').hexdigest()==pin
+                  assert values(before)==values(os.fstat(f.fileno())) and snapshot(h)==ns
+              assert values(toy.lstat())==values(before)
+          finally:assert k.CloseHandle(h)
+          # The witness does not leave permanent write/rename restrictions.
+          toy.rename(parent/'renamed.zip')
+          assert hashlib.sha256((parent/'renamed.zip').read_bytes()).hexdigest()==pin
+          print(json.dumps({'result':'PASS_PUBLIC_TWO_PASS_ARCHIVE_CUSTODY','synthetic_entries':len(expected),'native_lane':os.environ['RUNNER_ARCH'],'write_and_rename_denied_while_held':True,'two_pass_hash_unchanged':True,'exact_copied_bytes':True,'rename_after_release':True}))
+          '@
+          Set-Content -LiteralPath (Join-Path $dir 'probe.py') -Value $code -Encoding utf8NoBOM
+          & $py -I -S -B (Join-Path $dir 'probe.py')
+          if ($LASTEXITCODE -ne 0) { throw "Probe failed: $LASTEXITCODE" }
+
