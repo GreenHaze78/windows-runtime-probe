@@ -71,8 +71,8 @@ class API:
             if self.wait(pi.process,0)==258:ok(self.kill(pi.process,96),'terminate failed child')
             if self.wait(pi.process,10000)!=0:raise RuntimeError('failed child not retired')
             ok(self.close(pi.thread),'close thread');ok(self.close(pi.process),'close process');raise
-    def reap(self,pi):
-        if self.wait(pi.process,0)==258:ok(self.kill(pi.process,97),'stop exact owned process')
+    def reap(self,pi,already_terminated=False):
+        if not already_terminated and self.wait(pi.process,0)==258:ok(self.kill(pi.process,97),'stop exact owned process')
         if self.wait(pi.process,10000)!=0:raise RuntimeError('process not reaped')
         ok(self.close(pi.thread),'close thread');ok(self.close(pi.process),'close process')
 def controller(ready):
@@ -101,7 +101,12 @@ def guardian(base,arch):
         raw=ready.read_bytes()
         if len(raw)>20 or not raw.isdigit():raise RuntimeError('bad readiness hint')
         wid=int(raw)
-        if wid==pi.pid or a.counts(outer)!=2 or a.pids(outer)!={pi.pid,wid}:raise RuntimeError('independent outer job does not include exact inner worker')
+        for _ in range(100):
+            active=a.counts(outer);members=a.pids(outer)
+            if active==2 and members=={pi.pid,wid}:break
+            time.sleep(.05)
+        print('PUBLIC_NESTED_CENSUS',active,len(members),pi.pid in members,wid in members,flush=True)
+        if wid==pi.pid or active!=2 or members!={pi.pid,wid}:raise RuntimeError('independent outer job does not include exact inner worker')
         worker=ok(bind(a.k,'OpenProcess',P,D,B,D)(0x101000,False,wid),'observe actual worker')
         if not a.contains(worker,outer) or a.wait(worker,0)!=258:raise RuntimeError('worker not live/outer job member')
         # Verify the executable identity returned by the kernel. Do not trust a PID alone.
@@ -110,7 +115,7 @@ def guardian(base,arch):
         if os.path.normcase(os.path.normpath(buf.value))!=os.path.normcase(os.path.normpath(sys.executable)):raise RuntimeError('worker image mismatch')
         ok(a.kill(pi.process,73),'terminate controller')
         if a.wait(pi.process,10000)!=0:raise RuntimeError('controller did not retire')
-        a.reap(pi);pi=None
+        a.reap(pi,already_terminated=True);pi=None
         # Closing controller's inner-job handle should retire its worker.
         # Regardless, guardian can stop entire independently held outer job.
         inner_kill=a.wait(worker,5000)==0
@@ -124,7 +129,7 @@ def guardian(base,arch):
         print(json.dumps({'result':'PASS_PUBLIC_NESTED_JOB_CONTROLLER_LOSS','native_machine':hex(a.arch),'outer_exact_membership_before':2,'inner_kill_on_close':inner_kill,'outer_active_after':0,'outer_pid_list_empty':True,'outer_job_commit_limit':7*1024**3,'inner_process_commit_limit':6*1024**3,'appcontainer_worker_qualified':False,'production_admitted':False},sort_keys=True))
     finally:
         if a.counts(outer):ok(a.term(outer,75),'retire owned outer job')
-        if pi:a.reap(pi)
+        if pi:a.reap(pi,already_terminated=True)
         if worker:
             if a.wait(worker,10000)!=0:raise RuntimeError('worker still live')
             ok(a.close(worker),'close observation')
