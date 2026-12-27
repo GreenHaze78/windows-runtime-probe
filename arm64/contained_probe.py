@@ -245,14 +245,14 @@ def child(entries,secret,ip,appdata,root,nonce):
     global _out
     inp,_out=child_pipes(k)
     with inp:
-        line=inp.readline(16385)
-        if not line.endswith(b'\n') or len(line)>16384:raise RuntimeError('Invalid custody frame extent')
+        line=inp.readline(65537)
+        if not line.endswith(b'\n') or len(line)>65536:raise RuntimeError('Invalid custody frame extent')
         def unique(pairs):
             values=dict(pairs)
             if len(values)!=len(pairs):raise RuntimeError('Duplicate custody key')
             return values
         frame=json.loads(line,object_pairs_hook=unique)
-        if set(frame)!={'op','nonce','receipt'} or frame['op']!='custody' or frame['nonce']!=nonce or len(nonce)!=32:raise RuntimeError('Invalid inherited readiness challenge')
+        if set(frame)!={'op','nonce','receipt','system'} or frame['op']!='custody' or frame['nonce']!=nonce or len(nonce)!=32:raise RuntimeError('Invalid inherited readiness challenge')
         receipt=frame['receipt']
     child_output('PUBLIC_DISTINCT_PIPE_HANDSHAKE')
     observations=token_info(a,k,current)
@@ -276,8 +276,21 @@ def child(entries,secret,ip,appdata,root,nonce):
         child_output('PUBLIC_TCP_DENIED '+json.dumps(permission_witness(e,(5,10013))))
     else:raise RuntimeError('Network capability restriction failed')
     child_output('PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC '+json.dumps(path_witness(k,root)))
-    verify_runtime_receipt(k,root,receipt,False)
+    from public_system_receipt import check_child,modules
     from public_voice_demo import main
+    def check_system(phase,loaded):
+        child_output('PUBLIC_STRICT_PHASE '+phase)
+        buf=C.create_unicode_buffer(1024);n=bind(k,'GetSystemDirectoryW',D,W,D)(buf,len(buf))
+        if not 0<n<len(buf):raise PermissionError('System directory unavailable')
+        from pathlib import PureWindowsPath
+        system_root=PureWindowsPath(buf.value)
+        # Diagnostic names only from confirmed public System32 path, no private data.
+        names=sorted({p.name.casefold() for _,p in modules(k) if p.parent==system_root and p.name.casefold().endswith('.dll')})
+        child_output('PUBLIC_PHASE_DLL_NAMES '+json.dumps({'phase':phase,'names':names,'unknown':sorted(set(names)-set(frame['system']))}))
+        observed=check_child(Path(root)/'python',frame['system'],Path(root)/'runtime' if loaded else None,receipt)
+        verify_runtime_receipt(k,root,receipt,loaded)
+        child_output('PUBLIC_STRICT_OS '+json.dumps({'phase':phase,'names':sorted(observed)}))
+    check_system('before-runtime',False)
     sections={}
     try:
         for name,handle,length,digest in entries:
@@ -291,7 +304,7 @@ def child(entries,secret,ip,appdata,root,nonce):
         if set(sections)!=set(('kokoro-v1.0.onnx','voices-v1.0.bin')):raise RuntimeError('Missing sections')
         child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
         child_output('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED')
-        main(Path(root),'arm64',sections,lambda v:child_output(str(v)),lambda:verify_runtime_receipt(k,root,receipt,True))
+        main(Path(root),'arm64',sections,lambda v:child_output(str(v)),lambda phase:check_system(phase,True))
     finally:
         for section in reversed(list(sections.values())):section.close()
     child_output('PUBLIC_READ_ONLY_MAPPINGS_CLOSED')
@@ -357,7 +370,7 @@ def parent(root):
             if canonical(k,h)!=canonical_file(path) or handle_hash(k,h,byte_count(row))!=pins[name]:raise RuntimeError('Unexpected public model metadata')
             file_custody.append((h,canonical_file(path),row))
         for path in sorted(code.iterdir()):
-            if path.name not in {'contained_probe.py','public_voice_demo.py','voice-hashes.json','inspect_pe.py','vc_stage.py'}:raise RuntimeError('unexpected public code file')
+            if path.name not in {'contained_probe.py','public_voice_demo.py','voice-hashes.json','inspect_pe.py','vc_stage.py','public_system_receipt.py','public_system_proof.py'}:raise RuntimeError('unexpected public code file')
             h=direct_file(k,path);stack.callback(close,h);row=file_id(k,h)
             if canonical(k,h)!=canonical_file(path):raise RuntimeError('Unexpected source file path')
             file_custody.append((h,canonical_file(path),row))
@@ -374,6 +387,9 @@ def parent(root):
             for h,key,row in file_custody:
                 if canonical(k,h)!=key or file_id(k,h)!=row:raise RuntimeError('Parent file custody changed')
         confirm_inputs()
+        from public_system_receipt import ParentWitness
+        witness=ParentWitness(app);stack.callback(witness.close)
+        system=witness.receipt()
         print('PUBLIC_PARENT_PINNED_MODEL_SECTIONS_READY',flush=True)
         sec=SA(C.sizeof(SA),None,1)
         createpipe=bind(k,'CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
@@ -450,8 +466,8 @@ def parent(root):
             readers=[threading.Thread(target=supervised_drain,args=(h,n),daemon=True) for h,n in ((parent_out,'child.log'),(parent_err,'stderr.log'))]
             for thread in readers:thread.start()
             if bind(k,'ResumeThread',D,P)(pi.thread)==0xffffffff:raise OSError(C.get_last_error(),'resume child')
-            frame=(json.dumps({'op':'custody','nonce':nonce,'receipt':receipt},separators=(',',':'))+'\n').encode('utf-8')
-            if len(frame)>16384:raise RuntimeError('Unbounded custody frame')
+            frame=(json.dumps({'op':'custody','nonce':nonce,'receipt':receipt,'system':system},separators=(',',':'))+'\n').encode('utf-8')
+            if len(frame)>65536:raise RuntimeError('Unbounded custody frame')
             offset=0
             while offset<len(frame):
                 ready=C.create_string_buffer(frame[offset:]);written=D()
@@ -462,7 +478,7 @@ def parent(root):
             if wait(pi.process,420000)!=0:raise RuntimeError('Child timed out')
             for thread in readers:thread.join(10)
             if any(t.is_alive() for t in readers) or failures:raise RuntimeError('Pipe drain/closure failed')
-            confirm_inputs();print('PUBLIC_PARENT_CUSTODY_RECHECKED_AFTER_CHILD',flush=True)
+            confirm_inputs();witness.confirm();print('PUBLIC_PARENT_CUSTODY_RECHECKED_AFTER_CHILD',flush=True)
             code=D();require(bind(k,'GetExitCodeProcess',B,P,C.POINTER(D))(pi.process,C.byref(code)),'child exit')
             stats=ACCOUNTING()
             for _ in range(40):
@@ -491,7 +507,11 @@ def parent(root):
           if len(selected)!=1:raise RuntimeError('Missing public voice witness: '+prefix)
           print(selected[0],flush=True)
       id_lines=[line for line in lines if line.startswith('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES ')]
-      if len(id_lines)!=6:raise RuntimeError('Missing exact voice runtime identity witnesses')
+      if len(id_lines)!=7:raise RuntimeError('Missing exact voice runtime identity witnesses')
+      phase_lines=[json.loads(line.split(' ',1)[1]) for line in lines if line.startswith('PUBLIC_STRICT_OS ')]
+      if [row['phase'] for row in phase_lines]!=['before-runtime','runtime-loaded','session-created','synthesis-0','synthesis-1','synthesis-2','shutdown-complete']:raise RuntimeError('Missing strict voice system phase')
+      if any(not set(row['names'])<=set(system) for row in phase_lines):raise RuntimeError('Unproven phase image')
+      for row in phase_lines:print('PUBLIC_STRICT_OS '+json.dumps(row),flush=True)
       for line in id_lines:print(line,flush=True)
       responses=[json.loads(line.split('PUBLIC_VOICE_CASE ',1)[1]) for line in lines if line.startswith('PUBLIC_VOICE_CASE ')]
       if len(responses)!=3 or any(x['case']!=i for i,x in enumerate(responses)):

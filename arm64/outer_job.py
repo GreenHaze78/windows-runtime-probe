@@ -98,7 +98,7 @@ def main():
     # Independently compare each staged copy against original checked-out bytes.
     source=Path(__file__).absolute().parent
     expected={p.name:[p.stat().st_size,hashlib.sha256(p.read_bytes()).hexdigest()]
-              for p in (source/n for n in ('contained_probe.py','public_voice_demo.py','voice-hashes.json','inspect_pe.py','vc_stage.py'))}
+              for p in (source/n for n in ('contained_probe.py','public_voice_demo.py','voice-hashes.json','inspect_pe.py','vc_stage.py','public_system_receipt.py','public_system_proof.py'))}
     notes=root/'outer-child.log'
     env={n:os.environ[n] for n in ('SystemRoot','SystemDrive','USERPROFILE','LOCALAPPDATA','APPDATA','TEMP','TMP') if n in os.environ}
     env['PATH']=str(Path(env['SystemRoot'])/'System32')

@@ -218,7 +218,7 @@ try {
     Move-Item -LiteralPath $dbg -Destination (Join-Path $stage '_remote_debugging.pyd.quarantined')
     # All public dependencies verified before creating the temporary profile.
     Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
-    foreach($name in 'contained_probe.py','public_voice_demo.py','voice-hashes.json'){
+    foreach($name in 'contained_probe.py','public_voice_demo.py','voice-hashes.json','public_system_receipt.py','public_system_proof.py'){
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $code $name)
     }
     $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024

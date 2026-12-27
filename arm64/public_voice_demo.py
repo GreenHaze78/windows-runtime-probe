@@ -162,6 +162,7 @@ def main(root,arch,sections,emit,identity_check):
     emit('PUBLIC_VOICE_RESOURCE_FLOOR '+json.dumps({'arch':arch,'total_ram':memstatus.total,'available_ram':memstatus.available}))
     with os.add_dll_directory(str(Path(root)/'python')),os.add_dll_directory(str(native)):
         dll=C.WinDLL(str(native/'onnxruntime.dll'),winmode=flags)
+        identity_check('runtime-loaded')
         get=dll.OrtGetApiBase;get.restype=P;get.argtypes=[]
         base_addr=get()
         if not base_addr:raise RuntimeError('missing API base')
@@ -228,7 +229,7 @@ def main(root,arch,sections,emit,identity_check):
                         if not p or C.cast(p,A).value!=expected.encode():raise RuntimeError('unexpected session name')
                     finally:
                         if p:ok(fn(76,P,P)(alloc,p))
-            identity_check();emit('PUBLIC_VOICE_CPU_SESSION_READY '+json.dumps({'load_seconds':load_seconds,'inputs':in_names,'outputs':out_names}))
+            identity_check('session-created');emit('PUBLIC_VOICE_CPU_SESSION_READY '+json.dumps({'load_seconds':load_seconds,'inputs':in_names,'outputs':out_names}))
             results=[]
             # Two lengths plus repeat first for stochastic behavior evidence.
             for i,packet in enumerate((packets[0],packets[1],packets[0])):
@@ -243,6 +244,7 @@ def main(root,arch,sections,emit,identity_check):
                     try:
                         ok(fn(9,P,P,PA,PP,S,PA,S,PP)(sess,None,(A*3)(*(n.encode() for n in in_names)),input_ptrs,3,(A*2)(*(n.encode() for n in out_names)),2,out_ptrs))
                         elapsed=time.perf_counter()-t0
+                        identity_check('synthesis-'+str(i))
                         wave_raw,wave,wave_shape,wave_kind=get_output(out_ptrs[0],'waveform')
                         dur_raw,dur,dur_shape,dur_kind=get_output(out_ptrs[1],'duration')
                         if len(dur)!=len(ids) or any(v<1 or v!=int(v) for v in dur) or len(wave)!=sum(dur)*600 or len(wave)>720000 or max(abs(x) for x in wave)>8:
@@ -254,9 +256,8 @@ def main(root,arch,sections,emit,identity_check):
                     finally:
                         for p in set(out_ptrs)-set(input_ptrs):
                             if p:release(96)(p)
-                identity_check()
             if results[0]['duration_sha256']!=results[2]['duration_sha256'] or results[0]['samples']!=results[2]['samples']:
                 raise RuntimeError('public duration repeatability failed')
             emit('PUBLIC_VOICE_REPEAT '+json.dumps({'duration_exact':True,'waveform_exact':results[0]['wave_sha256']==results[2]['wave_sha256']}))
-        identity_check()
+        identity_check('shutdown-complete')
         emit('PUBLIC_VOICE_SESSION_CLEAN_SHUTDOWN')
