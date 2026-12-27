@@ -16,6 +16,8 @@ class SI(C.Structure):
     _fields_=[('cb',D),('reserved',W),('desktop',W),('title',W),*[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],('show',C.c_ushort),('reserved2len',C.c_ushort),('reserved2',P),('stdin',P),('stdout',P),('stderr',P)]
 class PI(C.Structure):
     _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
+class SA(C.Structure):
+    _fields_=[('length',D),('descriptor',P),('inherit',B)]
 class TRUSTEE(C.Structure):
     _fields_=[('multiple',P),('operation',C.c_int),('form',C.c_int),('type',C.c_int),('name',P)]
 class ACCESS(C.Structure):
@@ -121,15 +123,27 @@ def main(base,expected):
     name='PublicFixture.'+uuid.uuid4().hex
     base=Path(base);base.mkdir(exist_ok=False)
     path=base/'fixture.bin'
-    with path.open('xb') as f:f.write(b'public fixture bytes')
     def log(event):
         with (base/'guardian-events.jsonl').open('a',encoding='utf-8') as out:
             out.write(json.dumps({'event':event},sort_keys=True)+'\n');out.flush();os.fsync(out.fileno())
     before_enum=listed(name)
     if before_enum:raise PermissionError('unique fixture profile unexpectedly present')
     try:
-        h=bind(k,'CreateFileW',P,W,D,D,P,D,D,P)(str(path),0x60080,1,None,3,0x200000,None)
-        if h in (None,P(-1).value):raise OSError(C.get_last_error(),'fixture handle')
+        sidtext=P();sd=P();rawuser=C.create_string_buffer(user_sid,len(user_sid))
+        ok(bind(a,'ConvertSidToStringSidW',B,P,C.POINTER(P))(rawuser,C.byref(sidtext)),'owner SID text')
+        try:
+            owner_text=C.wstring_at(sidtext)
+            ok(bind(a,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),P)('D:P(A;;FA;;;SY)(A;;FA;;;'+owner_text+')',1,C.byref(sd),None),'explicit fresh fixture DACL')
+            sa=SA(C.sizeof(SA),sd,False)
+            h=bind(k,'CreateFileW',P,W,D,D,P,D,D,P)(str(path),0x40060080,1,C.byref(sa),1,0x200000,None)
+            if h in (None,P(-1).value):raise OSError(C.get_last_error(),'fixture handle')
+            data=b'public fixture bytes';written=D()
+            ok(bind(k,'WriteFile',B,P,P,D,C.POINTER(D),P)(h,C.create_string_buffer(data),len(data),C.byref(written),None),'fixture write')
+            if written.value!=len(data):raise RuntimeError('fixture short write')
+            ok(bind(k,'FlushFileBuffers',B,P)(h),'fixture flush')
+        finally:
+            if sd and free(sd):raise RuntimeError('fresh descriptor release')
+            if sidtext and free(sidtext):raise RuntimeError('SID text release')
         fid=identity(h);old=snap(h);writeacl(h,old[3]);baseline=snap(h)
         if baseline[:2]!=old[:2] or acl_entries(baseline[3])!=acl_entries(old[3]) or not baseline[2]&0x1000:raise PermissionError('normalization changed fixture semantics')
         log('profile_create_intent')
