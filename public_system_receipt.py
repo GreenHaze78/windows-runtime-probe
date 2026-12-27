@@ -60,7 +60,7 @@ class ParentWitness:
         for name,(h,_) in reversed(tuple(self.held.items())):
             checked(self.v.k.CloseHandle(h),'Release exact parent OS image')
             del self.held[name]
-def check_child(app,system):
+def check_child(app,system,runtime=None,local_names=None):
     if type(system) is not dict or not 1<=len(system)<=128:raise PermissionError('Bounded parent OS receipt required')
     import sqlite3,winreg,ssl
     k=C.WinDLL('kernel32',winmode=0x800,use_last_error=True)
@@ -72,7 +72,10 @@ def check_child(app,system):
     root=PureWindowsPath(root.value);app=PureWindowsPath(app);seen={}
     before=modules(k)
     for _,path in before:
-        if path.parent==app:continue # exact local Python receipt checked separately
+        if path.parent==app or (runtime is not None and path.parent==PureWindowsPath(runtime)):
+            relative=('python/' if path.parent==app else 'runtime/')+path.name
+            if local_names is None or relative.casefold() not in {name.casefold() for name in local_names}:raise PermissionError('Unexpected local image')
+            continue # exact module identity checked separately
         if path.parent!=root:raise PermissionError('Loaded image outside protected system and exact app-local Python')
         name=path.name.casefold()
         if name not in system:raise PermissionError('Unexpected actual loaded system image: '+name)

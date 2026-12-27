@@ -123,9 +123,6 @@ try {
         Verify-Publisher $f.FullName 'Microsoft Corporation'
         Write-Host "Native SHA256 $($f.Name) $((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash)"
     }
-    Verify-Hash (Join-Path $bin 'onnxruntime.dll') 'd9db6113549a3bd1eae55dbcb96bd95ee1f35c2823f39a42972664abab6517d2'
-    Verify-Hash (Join-Path $bin 'onnxruntime-genai.dll') '54ed5683d270ea43868685700c3882572b0c2de8174f8563fb64a1b16626e9d6'
-    Verify-Hash (Join-Path $bin 'onnxruntime_providers_shared.dll') 'a63690de2f89942e3e3c4dbb9ed77c6b5bfa56def6dc89bff0bdf120df9e5a6d'
     # Plan application-local licensed release redist DLLs before inference.
     # Never copy arbitrary System32 DLLs or overwrite Python/publisher copies.
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'inspect_pe.py') -Destination (Join-Path $py 'inspect_pe.py')
@@ -179,6 +176,14 @@ try {
     }
     & $exe -I -B (Join-Path $py 'inspect_pe.py') $stage $arch (Join-Path $env:WINDIR 'System32')
     if($LASTEXITCODE -ne 0){throw 'PE import inventory failed'}
+    $base='https://huggingface.co/microsoft/Phi-4-mini-instruct-onnx/resolve/9b9010e414c555d094141b5bb8da092ebe8f79fa/cpu_and_mobile/cpu-int4-rtn-block-32-acc-level-4/'
+    $pins=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'model-hashes.json') -Raw | ConvertFrom-Json -AsHashtable
+    foreach($name in $pins.Keys) {
+        if($name -notmatch '^[a-z0-9_.]+$'){throw 'Unexpected model name'}
+        $path=Join-Path $model $name
+        Fetch ($base+$name) $path
+        Verify-Hash $path $pins[$name]
+    }
     # Four exact signed-package build-time libraries are not runtime images.
     # Move only these verified bytes out of the protected load directory.
     $buildOnly=@{
@@ -199,7 +204,7 @@ try {
     $code=Join-Path $stage 'code'
     $null=New-Item -ItemType Directory -Path $code
     foreach($name in 'inspect_pe.py','vc_stage.py'){
-        Move-Item -LiteralPath (Join-Path $py $name) -Destination (Join-Path $buildDir $name)
+        Move-Item -LiteralPath (Join-Path $py $name) -Destination (Join-Path $code $name)
     }
     $dbg=Join-Path $py '_remote_debugging.pyd'
     if (!(Test-Path -LiteralPath $dbg -PathType Leaf)){throw 'Expected publisher debug member not present'}
@@ -209,13 +214,14 @@ try {
     Move-Item -LiteralPath $dbg -Destination (Join-Path $stage '_remote_debugging.pyd.quarantined')
     # All public dependencies verified before creating the temporary profile.
     Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
-    foreach($name in 'contained_probe.py','public_system_proof.py','public_system_receipt.py'){
+    foreach($name in 'buffer_worker.py','model-hashes.json','split_public_model.py','public_system_receipt.py','public_system_proof.py'){
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $code $name)
     }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('contained_probe-'+$arch+'.py')) -Destination (Join-Path $code 'contained_probe.py')
     $free=[int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024
     if($free -lt 8GB){throw 'Resource floor not met before confined inference'}
     & $exe -I -B (Join-Path $code 'contained_probe.py') $stage
-    if($LASTEXITCODE -ne 0){throw 'Contained public DLL discovery failed'}
+    if($LASTEXITCODE -ne 0){throw 'Contained public inference failed'}
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }

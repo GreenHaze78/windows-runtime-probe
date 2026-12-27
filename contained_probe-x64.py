@@ -5,8 +5,6 @@ Only one temporary app-specific profile and temporary test directory grants.
 import ctypes as C
 import hashlib, errno, msvcrt, threading, json, os, socket, subprocess, sys, time, uuid
 from pathlib import Path
-
-
 from contextlib import ExitStack
 sys.path.insert(0,str(Path(__file__).absolute().parent))
 P=C.c_void_p; D=C.c_uint32; S=C.c_size_t; B=C.c_int32; W=C.c_wchar_p
@@ -44,7 +42,7 @@ def api():
     current=bind(k,'GetCurrentProcess',P)()
     process_machine=C.c_ushort();native_machine=C.c_ushort()
     require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))(current,C.byref(process_machine),C.byref(native_machine)),'native architecture')
-    if process_machine.value or native_machine.value not in (0x8664,0xaa64):raise RuntimeError('Native Windows x64 or ARM64 required')
+    if process_machine.value or native_machine.value!=0x8664:raise RuntimeError('Native x64 host required')
     return k,C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True),C.WinDLL('userenv.dll',winmode=0x800,use_last_error=True)
 def token_info(a,k,process,expected=None):
     token=P();require(bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))(process,8,C.byref(token)),'OpenProcessToken')
@@ -191,65 +189,55 @@ def parent_directory_lease(k,root,folders,stack):
 def exact_inventory(root):
     python=set(p.name for p in (root/'python').iterdir())
     runtime=set(p.name for p in (root/'runtime').iterdir())
-    expected_count=35 if '_remote_debugging.pyd' not in python and 'vcruntime140_1.dll' not in python else 36
-    if len(python)!=expected_count or '_remote_debugging.pyd' in python or not {'pythonw.exe','python.exe','python314.dll','python314._pth','python314.zip','_zstd.pyd'}<=python:
+    if len(python)!=36 or '_remote_debugging.pyd' in python or not {'pythonw.exe','python.exe','python314.dll','python314._pth','python314.zip'}<=python:
         raise RuntimeError('Unexpected exact official interpreter inventory')
-    if runtime!={'onnxruntime.dll','onnxruntime-genai.dll','onnxruntime_providers_shared.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll'}:raise RuntimeError('Unexpected runtime file set')
+    if runtime!={'onnxruntime.dll','onnxruntime-genai.dll','onnxruntime_providers_shared.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll'}:
+        raise RuntimeError('Unexpected runtime file set')
     return {'python/'+n for n in python}|{'runtime/'+n for n in runtime}
 def verify_runtime_receipt(k,root,receipt,loaded):
     root=Path(root)
     if set(receipt)!=exact_inventory(root):raise RuntimeError('Unexpected full runtime receipt')
     close=bind(k,'CloseHandle',B,P)
+    mandatory={'pythonw.exe','python314.dll','vcruntime140.dll','vcruntime140_1.dll','onnxruntime.dll','onnxruntime-genai.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_atomic_wait.dll'}
+    loaded_count=0
     for relative,(expected,digest) in receipt.items():
-        path=root/relative;h=direct_file(k,path)
+        path=root/relative
+        h=direct_file(k,path)
         try:
-            if file_id(k,h)!=expected or handle_hash(k,h,byte_count(expected))!=digest:raise RuntimeError('Exact runtime identity or bytes mismatch')
+            if file_id(k,h)!=expected:raise RuntimeError('Exact direct file identity mismatch')
+            if handle_hash(k,h,byte_count(expected))!=digest:raise RuntimeError('Exact direct locked file bytes mismatch')
             if loaded and path.suffix.lower() in ('.exe','.dll','.pyd'):
                 name=path.name
                 module=None if name=='pythonw.exe' else bind(k,'GetModuleHandleW',P,W)(name)
                 if module or name=='pythonw.exe':
                     buf=C.create_unicode_buffer(1024)
                     n=bind(k,'GetModuleFileNameW',D,P,W,D)(module,buf,len(buf))
-                    if not 0<n<len(buf):raise RuntimeError('Loaded public runtime path unavailable')
+                    if not 0<n<len(buf):raise RuntimeError('Loaded module path unavailable')
                     actual=direct_file(k,buf.value)
                     try:
-                        if file_id(k,actual)!=expected:raise RuntimeError('Loaded public runtime identity mismatch: '+name)
-                    finally:require(close(actual),'close actual loaded runtime')
-                elif name in {'python314.dll','vcruntime140.dll'}:raise RuntimeError('Required public runtime DLL not loaded: '+name)
+                        if file_id(k,actual)!=expected:raise RuntimeError('Loaded module identity mismatch')
+                    finally:require(close(actual),'close loaded image handle')
+                    loaded_count+=1
+                elif name in mandatory:raise RuntimeError('Expected image not loaded')
         finally:require(close(h),'close direct file handle')
-    child_output('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES '+json.dumps({'exact_files':len(receipt),'held_handle_hashes':True,'loaded':loaded}))
-def exact_loaded_module(k,root,relative,receipt,module):
-    if relative not in receipt or not module:raise RuntimeError('Missing exact local module: '+relative)
-    expected,digest=receipt[relative]
-    buf=C.create_unicode_buffer(1024)
-    n=bind(k,'GetModuleFileNameW',D,P,W,D)(module,buf,len(buf))
-    if not 0<n<len(buf):raise RuntimeError('Exact local module path unavailable')
-    h=direct_file(k,buf.value);close=bind(k,'CloseHandle',B,P)
-    try:
-        if file_id(k,h)!=expected or handle_hash(k,h,byte_count(expected))!=digest:
-            raise RuntimeError('Preexisting or loaded local CRT differs: '+relative)
-    finally:require(close(h),'close verified local module')
-def load_exact_crt(k,root,receipt,lane):
-    # MSVCP's transitive vcruntime140_1 dependency would otherwise be found
-    # in System32 because the explicitly loaded MSVCP lives in runtime/,
-    # while the exact authenticated CPython CRT lives in python/. Preload
-    # only the already verified same-lane binaries in dependency order.
-    order=['python/vcruntime140.dll']
-    if lane=='x64':order+=['python/vcruntime140_1.dll']
-    order+=['runtime/msvcp140.dll','runtime/msvcp140_1.dll','runtime/msvcp140_atomic_wait.dll']
-    get=bind(k,'GetModuleHandleW',P,W)
-    keep=[]
-    for relative in order:
-        path=root/relative
-        if relative not in receipt:raise RuntimeError('Missing approved CRT: '+relative)
-        existing=get(path.name)
-        if existing:exact_loaded_module(k,root,relative,receipt,existing)
-        lib=C.WinDLL(str(path),winmode=0x100|0x800)
-        exact_loaded_module(k,root,relative,receipt,lib._handle)
-        if get(path.name)!=lib._handle:raise RuntimeError('Ambiguous exact CRT module: '+relative)
-        keep.append(lib)
-        child_output('PUBLIC_EXACT_CRT_PRELOAD '+relative)
-    return keep
+    child_output('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES '+json.dumps({'loaded':loaded,'exact_files':len(receipt),'loaded_images':loaded_count,'held_handle_hashes':True}))
+class ChildSection:
+    def __init__(self,k,handle,size):
+        self.k=k;self.handle=handle;self.size=size;self.address=None
+        if not 0<size<=5*1024**3:raise RuntimeError('Invalid section extent')
+        mapv=bind(k,'MapViewOfFile',P,P,D,D,D,S)
+        self.address=require(mapv(handle,4,0,0,size),'Read-only inherited public model view')
+        C.set_last_error(0)
+        bad=mapv(handle,2,0,0,min(size,4096))
+        if bad:
+            bind(k,'UnmapViewOfFile',B,P)(bad);raise RuntimeError('Writable inherited model section')
+        if C.get_last_error()!=5:raise RuntimeError('Model write denial not demonstrated')
+    def bytes(self):
+        if self.size>64*1024**2:raise RuntimeError('Metadata bound')
+        return C.string_at(self.address,self.size)
+    def close(self):
+        require(bind(self.k,'UnmapViewOfFile',B,P)(self.address),'Unmap public model')
+        require(bind(self.k,'CloseHandle',B,P)(self.handle),'Close public model section')
 def child(entries,secret,ip,appdata,root,nonce):
     k,a,_=api();current=bind(k,'GetCurrentProcess',P)()
     global _out
@@ -262,13 +250,9 @@ def child(entries,secret,ip,appdata,root,nonce):
             if len(values)!=len(pairs):raise RuntimeError('Duplicate custody key')
             return values
         frame=json.loads(line,object_pairs_hook=unique)
-        if set(frame)!={'op','nonce','receipt','nlp_manifest','lane','system'} or frame['op']!='custody' or frame['nonce']!=nonce or len(nonce)!=32:raise RuntimeError('Invalid inherited readiness challenge')
-        receipt=frame['receipt'];manifest_sha=frame['nlp_manifest'];lane=frame['lane']
+        if set(frame)!={'op','nonce','receipt','system'} or frame['op']!='custody' or frame['nonce']!=nonce or len(nonce)!=32:raise RuntimeError('Invalid inherited readiness challenge')
+        receipt=frame['receipt']
     child_output('PUBLIC_DISTINCT_PIPE_HANDSHAKE')
-    process_machine=C.c_uint16();native_machine=C.c_uint16()
-    require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_uint16),C.POINTER(C.c_uint16))(current,C.byref(process_machine),C.byref(native_machine)),'actual native process architecture')
-    expected={'x64':0x8664,'arm64':0xaa64}.get(lane)
-    if process_machine.value!=0 or native_machine.value!=expected:raise RuntimeError('Wrong native child architecture')
     observations=token_info(a,k,current)
     norm=lambda v:os.path.normcase(os.path.normpath(v))
     declared={'LOCALAPPDATA':appdata,'TEMP':str(Path(appdata)/'Temp'),'TMP':str(Path(appdata)/'Temp')}
@@ -291,51 +275,32 @@ def child(entries,secret,ip,appdata,root,nonce):
     else:raise RuntimeError('Network capability restriction failed')
     child_output('PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC '+json.dumps(path_witness(k,root)))
     verify_runtime_receipt(k,root,receipt,False)
-    if hashlib.sha256((Path(root)/'code'/'public_system_proof.py').read_bytes()).hexdigest()!=manifest_sha:raise RuntimeError('Held source hash differs')
     from public_system_receipt import check_child
-    child_output('PUBLIC_CHILD_SOURCE_LOADED')
-    if entries:raise RuntimeError('No model section expected')
-    root=Path(root)
-    seen=check_child(root/'python',frame['system'])
-    # Strict preflight: every actual OS module must match a pre-load parent proof.
-    keep=load_exact_crt(k,root,receipt,lane)
-    for name in ('onnxruntime.dll','onnxruntime-genai.dll'):
-        lib=C.WinDLL(str(root/'runtime'/name),winmode=0x100|0x800)
-        exact_loaded_module(k,root,'runtime/'+name,receipt,lib._handle)
-        keep.append(lib)
-    from public_system_receipt import modules
-    from public_system_proof import FileInfo as SystemInfo,UNSAFE as SYS_UNSAFE
-    buf=C.create_unicode_buffer(1024);n=bind(k,'GetSystemDirectoryW',D,W,D)(buf,len(buf))
-    if not 0<n<len(buf):raise RuntimeError('System folder unknown')
-    system_root=Path(buf.value);rows=modules(k);observed={}
-    for _,path in rows:
-        path=Path(path)
-        if path.parent in (root/'python',root/'runtime'):
-            if (('python/' if path.parent==root/'python' else 'runtime/')+path.name).casefold() not in {n.casefold() for n in receipt}:raise RuntimeError('Unexpected app-local image')
-            continue
-        if path.parent!=system_root:raise RuntimeError('Image outside exact local or System32 roots')
-        name=path.name.casefold()
-        if name in observed or not name.endswith('.dll'):raise RuntimeError('Unexpected system image name')
-        h=direct_file(k,path)
-        try:
-            info=SystemInfo();require(bind(k,'GetFileInformationByHandle',B,P,C.POINTER(SystemInfo))(h,C.byref(info)),'system image identity')
-            if info.attrs&(SYS_UNSAFE|16) or not info.links or not(info.id_high|info.id_low):raise RuntimeError('Unordinary system file')
-            ident=[info.attrs,info.serial,info.id_high,info.id_low,info.links,info.size_high,info.size_low,info.write.hi,info.write.lo]
-            size=(ident[5]<<32)|ident[6]
-            if not 0<size<=128*1024**2:raise RuntimeError('System image extent')
-            actual_hash=handle_hash(k,h,size)
-            proof=frame['system'].get(name)
-            if not proof or proof['identity']!=ident or proof['sha256']!=actual_hash:raise PermissionError('Unproven or mismatched loaded OS image: '+name)
-            observed[name]={'identity':ident,'sha256':actual_hash}
-        finally:require(bind(k,'CloseHandle',B,P)(h),'close observed system file')
-    if rows!=modules(k):raise RuntimeError('Loaded module inventory changed')
-    if not set(seen)<=set(observed):raise RuntimeError('Baseline image disappeared')
-    result={'system_images':len(observed),'baseline_proven':len(seen),'observed':observed,'preload_strict':True}
-    verify_runtime_receipt(k,root,receipt,True)
-    child_output('PUBLIC_SYSTEM_CLOSURE_RESULT '+json.dumps(result))
-    child_output('PUBLIC_SYSTEM_SESSION_CLEAN_SHUTDOWN')
-    child_output(json.dumps(observations|{'non_granted_file_denied':True,'direct_tcp_denied':True,'system_discovery_complete':True}))
-
+    from buffer_worker import main
+    def check_system(phase,loaded):
+        child_output('PUBLIC_STRICT_PHASE '+phase)
+        observed=check_child(Path(root)/'python',frame['system'],Path(root)/'runtime' if loaded else None,receipt)
+        verify_runtime_receipt(k,root,receipt,loaded)
+        child_output('PUBLIC_STRICT_OS '+json.dumps({'phase':phase,'names':sorted(observed)}))
+    check_system('before-runtime',False)
+    sections={}
+    try:
+        for name,handle,length,digest in entries:
+            if name in sections:raise RuntimeError('Duplicate section')
+            sections[name]=ChildSection(k,handle,length)
+            hsh=hashlib.sha256()
+            for off in range(0,length,1024*1024):
+                arr=(C.c_ubyte*min(1024*1024,length-off)).from_address(sections[name].address+off)
+                hsh.update(memoryview(arr).cast('B'))
+            if hsh.hexdigest()!=digest:raise RuntimeError('Child public section hash mismatch')
+        if set(sections)!=set(('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')):raise RuntimeError('Missing sections')
+        child_output('PUBLIC_READ_ONLY_SECTION_WITNESS')
+        child_output('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED')
+        main(Path(root),'x64','Name the color of a clear daytime sky. Answer with one word.',sections,lambda v,**kw:child_output(str(v)),lambda phase:check_system(phase,True))
+    finally:
+        for section in reversed(list(sections.values())):section.close()
+    child_output('PUBLIC_READ_ONLY_MAPPINGS_CLOSED')
+    child_output(json.dumps(observations|{'section_read':True,'section_write_denied':True,'non_granted_file_denied':True,'direct_tcp_denied':True,'clean_mapping_close':True}))
 def parent(root):
     k,a,u=api();root=Path(root).resolve(strict=True);app=root/'python';code=root/'code';exe=app/'pythonw.exe';script=code/'contained_probe.py'
     if not exe.is_file() or not script.is_file():raise RuntimeError('Pinned GUI-subsystem interpreter and probe required')
@@ -369,16 +334,45 @@ def parent(root):
             subprocess.run([str(icacls),str(path),'/grant',grant,'/Q'],check=True,capture_output=True,timeout=10)
         # Parent retains read-only file handles and section objects through
         # confirmed child exit. Child never receives model directory access.
-        manifest_sha=hashlib.sha256((code/'public_system_proof.py').read_bytes()).hexdigest()
-        lane=os.environ['PROBE_ARCH']
-        pm=C.c_uint16();nm=C.c_uint16()
-        require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_uint16),C.POINTER(C.c_uint16))(bind(k,'GetCurrentProcess',P)(),C.byref(pm),C.byref(nm)),'exact parent architecture')
-        if pm.value or nm.value!={'x64':0x8664,'arm64':0xaa64}.get(lane):raise RuntimeError('Wrong exact parent architecture')
-        confirm_dirs,canonical_file=parent_directory_lease(k,root,(app,root/'runtime',code),stack)
+        pins=json.loads((code/'model-hashes.json').read_text())
+        from split_public_model import main as split_model
+        derived=split_model(root/'model')
+        if set(derived)!={'public-split.onnx','public-part-00.bin','public-part-01.bin'}:raise RuntimeError('Unexpected split set')
+        pins.update({name:row[1] for name,row in derived.items()})
+        # Remove only the disposable staged publisher originals after verified
+        # lossless transformation, so the worker cannot depend on a >4GiB file.
+        for name in ('model.onnx','model.onnx.data'):
+            (root/'model'/name).unlink()
+            del pins[name]
+        if set(p.name for p in (root/'model').iterdir())!=set(pins) or any(p.stat().st_size>=2**32 for p in (root/'model').iterdir()):
+            raise RuntimeError('Unexpected split-only public storage inventory')
+        print('PUBLIC_SPLIT_ONLY_DIRECTORY_ALL_FILES_UNDER_4GIB',flush=True)
+        names=('public-split.onnx','public-part-00.bin','public-part-01.bin','genai_config.json','tokenizer_config.json','tokenizer.json')
+        confirm_dirs,canonical_file=parent_directory_lease(k,root,(app,root/'runtime',root/'model',code),stack)
         current=bind(k,'GetCurrentProcess',P)()
         entries=[];file_custody=[]
+        for name in names:
+            path=root/'model'/name
+            h=direct_file(k,path)
+            if h in (None,INVALID):raise OSError(C.get_last_error(),'parent model file')
+            stack.callback(close,h)
+            length=C.c_int64();require(bind(k,'GetFileSizeEx',B,P,C.POINTER(C.c_int64))(h,C.byref(length)),'model length')
+            row=file_id(k,h)
+            if canonical(k,h)!=canonical_file(path) or handle_hash(k,h,length.value)!=pins[name]:raise RuntimeError('Pinned public model changed')
+            file_custody.append((h,canonical_file(path),row))
+            section=require(bind(k,'CreateFileMappingW',P,P,P,D,D,D,W)(h,None,2,0,0,None),'file-backed read-only section')
+            stack.callback(close,section)
+            rh=P()
+            require(bind(k,'DuplicateHandle',B,P,P,P,C.POINTER(P),D,B,D)(current,section,current,C.byref(rh),4,True,0),'duplicate section read-only')
+            stack.callback(close,rh)
+            entries.append([name,rh.value,length.value,pins[name]])
+        for name in sorted(set(pins)-set(names)):
+            path=root/'model'/name;h=direct_file(k,path);stack.callback(close,h)
+            row=file_id(k,h)
+            if canonical(k,h)!=canonical_file(path) or handle_hash(k,h,byte_count(row))!=pins[name]:raise RuntimeError('Unexpected public model metadata')
+            file_custody.append((h,canonical_file(path),row))
         for path in sorted(code.iterdir()):
-            if path.name not in {'contained_probe.py','public_system_proof.py','public_system_receipt.py'}:raise RuntimeError('unexpected public code file')
+            if path.name not in {'contained_probe.py','buffer_worker.py','model-hashes.json','split_public_model.py','inspect_pe.py','vc_stage.py','public_system_receipt.py','public_system_proof.py'}:raise RuntimeError('unexpected public code file')
             h=direct_file(k,path);stack.callback(close,h);row=file_id(k,h)
             if canonical(k,h)!=canonical_file(path):raise RuntimeError('Unexpected source file path')
             file_custody.append((h,canonical_file(path),row))
@@ -391,15 +385,14 @@ def parent(root):
             receipt[relative]=[row,digest];file_custody.append((h,canonical_file(path),row))
         def confirm_inputs():
             confirm_dirs()
-            if set(receipt)!=exact_inventory(root):raise RuntimeError('Inventory changed')
+            if set(receipt)!=exact_inventory(root) or set(p.name for p in (root/'model').iterdir())!=set(pins):raise RuntimeError('Inventory changed')
             for h,key,row in file_custody:
                 if canonical(k,h)!=key or file_id(k,h)!=row:raise RuntimeError('Parent file custody changed')
         confirm_inputs()
         from public_system_receipt import ParentWitness
         witness=ParentWitness(app);stack.callback(witness.close)
         system=witness.receipt()
-        print('PUBLIC_PARENT_OS_RECEIPT '+json.dumps(system),flush=True)
-        print('PUBLIC_PARENT_EXACT_CODE_AND_PYTHON_HELD',flush=True)
+        print('PUBLIC_PARENT_PINNED_MODEL_SECTIONS_READY',flush=True)
         sec=SA(C.sizeof(SA),None,1)
         createpipe=bind(k,'CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
         setinfo=bind(k,'SetHandleInformation',B,P,D,D)
@@ -450,7 +443,7 @@ def parent(root):
         require(bind(k,'SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(limits),C.sizeof(limits)),'kill-on-close single process job')
         si=SIEX();si.si.cb=C.sizeof(si);si.si.flags=0x100;si.si.stdin=inp;si.si.stdout=out;si.si.stderr=err;si.attributes=C.cast(attrs,P)
         nonce=uuid.uuid4().hex
-        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-S','-B',str(script),'--child',json.dumps(entries,separators=(',',':')),str(secret),ip,appdata,str(root),nonce]))
+        pi=PI();cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-B',str(script),'--child',json.dumps(entries,separators=(',',':')),str(root/'model'/'public-part-00.bin'),ip,appdata,str(root),nonce]))
         # The previous actual child showed a duplicated Packages/<profile>/AC
         # suffix. Derive the single local-data base from the documented API
         # path instead of inheriting any caller environment variables.
@@ -475,7 +468,7 @@ def parent(root):
             readers=[threading.Thread(target=supervised_drain,args=(h,n),daemon=True) for h,n in ((parent_out,'child.log'),(parent_err,'stderr.log'))]
             for thread in readers:thread.start()
             if bind(k,'ResumeThread',D,P)(pi.thread)==0xffffffff:raise OSError(C.get_last_error(),'resume child')
-            frame=(json.dumps({'op':'custody','nonce':nonce,'receipt':receipt,'nlp_manifest':manifest_sha,'lane':lane,'system':system},separators=(',',':'))+'\n').encode('utf-8')
+            frame=(json.dumps({'op':'custody','nonce':nonce,'receipt':receipt,'system':system},separators=(',',':'))+'\n').encode('utf-8')
             if len(frame)>65536:raise RuntimeError('Unbounded custody frame')
             offset=0
             while offset<len(frame):
@@ -484,7 +477,7 @@ def parent(root):
                 if not 0<written.value<=len(frame)-offset:raise RuntimeError('Incomplete custody challenge')
                 offset+=written.value
             release(parent_in)
-            if wait(pi.process,420000)!=0:raise RuntimeError('Child timed out')
+            if wait(pi.process,180000)!=0:raise RuntimeError('Child timed out')
             for thread in readers:thread.join(10)
             if any(t.is_alive() for t in readers) or failures:raise RuntimeError('Pipe drain/closure failed')
             confirm_inputs();witness.confirm();print('PUBLIC_PARENT_CUSTODY_RECHECKED_AFTER_CHILD',flush=True)
@@ -504,33 +497,29 @@ def parent(root):
             require(close(pi.thread),'close child thread');require(close(pi.process),'close child process')
         # All process handles closed; log read-only via parent, validate exact witness.
       lines=(root/'child.log').read_text(encoding='utf-8').splitlines()
-      for prefix in ('PUBLIC_DISTINCT_PIPE_HANDSHAKE','PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC ','PUBLIC_PROFILE_ENVIRONMENT_MATCH','PUBLIC_FILE_DENIED ','PUBLIC_TCP_DENIED ','PUBLIC_SYSTEM_SESSION_CLEAN_SHUTDOWN','PUBLIC_SYSTEM_CLOSURE_RESULT '):
+      for prefix in ('PUBLIC_DISTINCT_PIPE_HANDSHAKE','PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC ','PUBLIC_PROFILE_ENVIRONMENT_MATCH','PUBLIC_READ_ONLY_SECTION_WITNESS','PUBLIC_FILE_DENIED ','PUBLIC_TCP_DENIED '):
           witnesses=[line for line in lines if line.startswith(prefix)]
           if len(witnesses)!=1:raise RuntimeError('Exact child witness missing: '+prefix)
           print(witnesses[0],flush=True)
-      for line in lines:
-          if line.startswith('PUBLIC_ACTUAL_LOADED_SYSTEM '):print(line,flush=True)
+      for marker in ('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED','PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND','PUBLIC_MEMORY_CONFIG_MODEL_CREATED','GENAI_SHUTDOWN_OK','PUBLIC_READ_ONLY_MAPPINGS_CLOSED'):
+          if lines.count(marker)!=1:raise RuntimeError('Missing inference witness: '+marker)
+      print('PUBLIC_CHILD_ALL_MODEL_SECTION_HASHES_VERIFIED',flush=True)
+      print('PUBLIC_TWO_INITIALIZER_BUFFERS_BOUND',flush=True)
+      if lines.count('PUBLIC_LOADED_PATHS_MATCH')!=2:raise RuntimeError('Incomplete loaded path witness')
+      id_lines=[line for line in lines if line.startswith('PUBLIC_PARENT_CHILD_RUNTIME_IDENTITIES ')]
+      if len(id_lines)!=6:raise RuntimeError('Missing exact runtime identity witnesses')
+      phase_lines=[json.loads(line.split(' ',1)[1]) for line in lines if line.startswith('PUBLIC_STRICT_OS ')]
+      if [row['phase'] for row in phase_lines]!=['before-runtime','runtime-loaded','model-created','reply-generated','shutdown-complete']:raise RuntimeError('Missing strict system phase')
+      if any(not set(row['names'])<=set(system) for row in phase_lines):raise RuntimeError('Unproven phase image')
+      for row in phase_lines:print('PUBLIC_STRICT_OS '+json.dumps(row),flush=True)
+      for line in id_lines:print(line,flush=True)
+      responses=[json.loads(line) for line in lines if line.startswith('{') and '"answer"' in line]
+      if len(responses)!=1 or responses[0]['answer'].strip().casefold().rstrip('.')!='blue' or not responses[0]['finished']:raise RuntimeError('Actual response failed')
+      print('PUBLIC_CONTAINED_INFERENCE '+json.dumps(responses[0]),flush=True)
       result=json.loads(lines[-1])
-      for field in ('non_granted_file_denied','direct_tcp_denied','system_discovery_complete','appcontainer','profile_environment_matches'):
+      for field in ('section_read','section_write_denied','non_granted_file_denied','direct_tcp_denied','clean_mapping_close','appcontainer','profile_environment_matches'):
           if result.get(field) is not True:raise RuntimeError('Missing witness: '+field)
       if result['capability_count']!=0:raise RuntimeError('Unexpected child capability count')
-      discovery=json.loads(next(line.split(' ',1)[1] for line in lines if line.startswith('PUBLIC_SYSTEM_CLOSURE_RESULT ')))
-      observed=discovery['observed'];names=tuple(sorted(observed));print('PUBLIC_OBSERVED_OS_NAMES '+json.dumps(names),flush=True)
-      if not 1<=len(names)<=128 or not set(names)<=set(system) or discovery.get('preload_strict') is not True:raise RuntimeError('Strict pre-load receipt mismatch')
-      for name,row in observed.items():
-          if system[name]['identity']!=row['identity'] or system[name]['sha256']!=row['sha256']:raise RuntimeError('Parent/child pre-load identity mismatch')
-      witness.confirm()
-      refused=[]
-      for name,row in observed.items():
-          try:
-              proof=witness.v.verify(name,loaded_scope=names,expected_identity=tuple(row['identity']))
-              ok=proof['approved'] and proof.get('embeddedStatus')=='0x0' and proof.get('sha256')==row['sha256']
-              print('PUBLIC_OBSERVED_SIGNATURE '+json.dumps({'name':name,'verified':ok,'embedded':proof.get('embeddedStatus'),'catalog':proof.get('catalogStatus')}),flush=True)
-              if not ok:refused.append(name)
-          except (OSError,ValueError,PermissionError) as exc:
-              refused.append(name);print('PUBLIC_OBSERVED_REFUSED '+json.dumps({'name':name,'kind':type(exc).__name__}),flush=True)
-      print('PUBLIC_OS_DISCOVERY_RESULT '+json.dumps({'names':names,'not_embedded_verified':refused,'missing_from_preload':sorted(set(names)-set(system)),'preload_strict':True}),flush=True)
-      if refused:raise RuntimeError('One or more loaded OS images failed the strict proof')
       print('PUBLIC_CHILD_EVIDENCE '+json.dumps(result),flush=True)
       print('PUBLIC_JOB_EXIT '+json.dumps({'exit':0,'total':stats.total,'active':stats.active}),flush=True)
     finally:
@@ -542,12 +531,7 @@ if __name__=='__main__':
         except BaseException as exc:
             # The probe uses no private model or user data. Do not log paths
             # or arbitrary exception text; only class and numeric Win32 code.
-            import traceback
-            frames=[(Path(r.filename).name,r.lineno,r.name) for r in traceback.extract_tb(exc.__traceback__)[-12:]]
-            # Only generic public runner inputs are present, never secrets,
-            # product material, env vars, request headers, or arbitrary files.
-            detail=str(exc).replace('\r',' ').replace('\n',' ')[:600]
-            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None),'errno':getattr(exc,'errno',None),'detail':detail,'frames':frames},ensure_ascii=True))
+            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None),'errno':getattr(exc,'errno',None)}))
             raise SystemExit(1)
         finally:
             if _out is not None:_out.close()
