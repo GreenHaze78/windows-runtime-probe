@@ -25,9 +25,9 @@ jobs:
           $pins=@{
             'public_system_receipt.py'='1b56937ba2704391c905c6bc544976710fa7abdfbec225b92c13d31b171f3f4c'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
-            'contained_probe-x64.py'='b12d92849afd61a732e934000d1cfe71181252d977dc24562132d9494e38c691'
+            'contained_probe-x64.py'='c56b8bc1414022af65206a39603fe6a4cffe8cce7c1f7df95897bf464b9e28a0'
             'stage-x64.ps1'='92b70af5e48f186d43a98588b2e1daea4564c657f0fb14fd2511f513d5848d08'
-            'contained_probe-arm64.py'='fb787c04be409dce26622cb7c795d3e0cb9276d3787ec8d4c419622edbb2c16a'
+            'contained_probe-arm64.py'='f146a36005269c28e3e2293bc4a2dc19f650b5ec5ac166fa295671a6ff4c89a3'
             'stage-arm64.ps1'='0264fc5026e32a5d5c477ee2ab26f58b8a2a60e9df15ebbad9ecce237a5b3ef9'
             'buffer_worker.py'='611e7917b11e98aa09f21f1631f58336049b49e8cd68460017468ac398312c8d'
             'inspect_pe.py'='741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'
@@ -56,9 +56,9 @@ jobs:
           $pins=@{
             'public_system_receipt.py'='1b56937ba2704391c905c6bc544976710fa7abdfbec225b92c13d31b171f3f4c'
             'public_system_proof.py'='555d8c0edebacd0a730baae411c3572fd5a97656fc27e1fd9c8857f8181722a5'
-            'contained_probe-x64.py'='b12d92849afd61a732e934000d1cfe71181252d977dc24562132d9494e38c691'
+            'contained_probe-x64.py'='c56b8bc1414022af65206a39603fe6a4cffe8cce7c1f7df95897bf464b9e28a0'
             'stage-x64.ps1'='92b70af5e48f186d43a98588b2e1daea4564c657f0fb14fd2511f513d5848d08'
-            'contained_probe-arm64.py'='fb787c04be409dce26622cb7c795d3e0cb9276d3787ec8d4c419622edbb2c16a'
+            'contained_probe-arm64.py'='f146a36005269c28e3e2293bc4a2dc19f650b5ec5ac166fa295671a6ff4c89a3'
             'stage-arm64.ps1'='0264fc5026e32a5d5c477ee2ab26f58b8a2a60e9df15ebbad9ecce237a5b3ef9'
             'buffer_worker.py'='611e7917b11e98aa09f21f1631f58336049b49e8cd68460017468ac398312c8d'
             'inspect_pe.py'='741d4bc2632f551dfdfb8c0af437921ad03b7480ba9f65d484e5aada84e676a8'

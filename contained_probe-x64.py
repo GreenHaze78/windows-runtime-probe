@@ -275,10 +275,17 @@ def child(entries,secret,ip,appdata,root,nonce):
     else:raise RuntimeError('Network capability restriction failed')
     child_output('PUBLIC_RESTRICTED_DIRECTORY_DIAGNOSTIC '+json.dumps(path_witness(k,root)))
     verify_runtime_receipt(k,root,receipt,False)
-    from public_system_receipt import check_child
+    from public_system_receipt import check_child,modules
     from buffer_worker import main
     def check_system(phase,loaded):
         child_output('PUBLIC_STRICT_PHASE '+phase)
+        buf=C.create_unicode_buffer(1024);n=bind(k,'GetSystemDirectoryW',D,W,D)(buf,len(buf))
+        if not 0<n<len(buf):raise PermissionError('System directory unavailable')
+        from pathlib import PureWindowsPath
+        system_root=PureWindowsPath(buf.value)
+        # Diagnostic names only from confirmed public System32 path, no private data.
+        names=sorted({p.name.casefold() for _,p in modules(k) if p.parent==system_root and p.name.casefold().endswith('.dll')})
+        child_output('PUBLIC_PHASE_DLL_NAMES '+json.dumps({'phase':phase,'names':names,'unknown':sorted(set(names)-set(frame['system']))}))
         observed=check_child(Path(root)/'python',frame['system'],Path(root)/'runtime' if loaded else None,receipt)
         verify_runtime_receipt(k,root,receipt,loaded)
         child_output('PUBLIC_STRICT_OS '+json.dumps({'phase':phase,'names':sorted(observed)}))
@@ -531,7 +538,7 @@ if __name__=='__main__':
         except BaseException as exc:
             # The probe uses no private model or user data. Do not log paths
             # or arbitrary exception text; only class and numeric Win32 code.
-            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None),'errno':getattr(exc,'errno',None)}))
+            child_output('PUBLIC_CHILD_FAILURE '+json.dumps({'kind':type(exc).__name__,'winerror':getattr(exc,'winerror',None),'errno':getattr(exc,'errno',None),'public_detail':str(exc).split(':')[0][:100]}))
             raise SystemExit(1)
         finally:
             if _out is not None:_out.close()
