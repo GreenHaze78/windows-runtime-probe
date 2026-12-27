@@ -98,8 +98,8 @@ try {
     Verify-Publisher (Join-Path $py 'python314.dll') 'Python Software Foundation'
 
     $expected=if($arch -eq 'x64') {'8664'} else {'aa64'}
-    & $exe -I -S -B (Join-Path $PWD 'enum_positive_control.py')
-    if($LASTEXITCODE -ne 0){throw 'Public read-only enumeration qualification failed'}
+    & $exe -I -S -B (Join-Path $PWD 'nested_job_probe.py') (Join-Path $stage 'nested-fixture') $expected
+    if($LASTEXITCODE -ne 0){throw 'Public nested job qualification failed'}
 } finally {
     # Preserve console evidence; runner-local temporary data is ephemeral.
 }
