@@ -1,7 +1,7 @@
-name: Public dual SID comparison
+name: Public interrupted ACL restoration
 on:
   push:
-    branches: [public-dual-sid-comparison]
+    branches: [public-interrupted-restoration]
 permissions:
   contents: read
 concurrency:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Native public SID comparison
+      - name: Native interrupted public ACL restoration
         shell: pwsh
         env:
           PROBE_ARCH: x64
@@ -26,10 +26,11 @@ jobs:
           if ((Get-FileHash -LiteralPath 'guardian_pipe_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe') {throw 'Source pin mismatch'}
           if ((Get-FileHash -LiteralPath 'guardian_query_appcontainer.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7679800a755ec7e31e5d5ae5ea949ac165e29a7e9b0d13aa0424eb0960d93dec') {throw 'Source pin mismatch'}
           if ((Get-FileHash -LiteralPath 'guardian_query_pipe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '063413caf43a254064e17be82514346cef92aa9eb53ebf0c4c7a384e3f97f4ea') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_interrupted_restore.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '0272bef98403f9c55d2f39472cfe146cb394cd2f4e0012bac945cd4f6e95c437') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_interrupted_restore_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1e5034279578f5b8e3fa9d39d4a02cc2aba9efb18604d13fcf6af8fa159309e6') {throw 'Source pin mismatch'}
           if ((Get-FileHash -LiteralPath 'public_profile_fixture.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '409a3ab4416cc025a284e175362e739f0bf1ae6ad4df01a68b8a00f783747945') {throw 'Source pin mismatch'}
           if ((Get-FileHash -LiteralPath 'public_sid_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e399dfed79d42bc6d423deb74ea555f662bb6c45ce06cb0f7458aaf9a5f7c9b2') {throw 'Source pin mismatch'}
-          if ((Get-FileHash -LiteralPath 'public_sid_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2656f5a4d31f516a113332da9812432796d9e1669bf162991bfcddd0a8bf627b') {throw 'Source pin mismatch'}
-          & ./public_sid_stage.ps1
+          & ./public_interrupted_restore_stage.ps1
   arm64:
     if: github.event.repository.visibility == 'public'
     needs: x64
@@ -39,7 +40,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Native public SID comparison
+      - name: Native interrupted public ACL restoration
         shell: pwsh
         env:
           PROBE_ARCH: arm64
@@ -49,7 +50,8 @@ jobs:
           if ((Get-FileHash -LiteralPath 'guardian_pipe_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe') {throw 'Source pin mismatch'}
           if ((Get-FileHash -LiteralPath 'guardian_query_appcontainer.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7679800a755ec7e31e5d5ae5ea949ac165e29a7e9b0d13aa0424eb0960d93dec') {throw 'Source pin mismatch'}
           if ((Get-FileHash -LiteralPath 'guardian_query_pipe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '063413caf43a254064e17be82514346cef92aa9eb53ebf0c4c7a384e3f97f4ea') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_interrupted_restore.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '0272bef98403f9c55d2f39472cfe146cb394cd2f4e0012bac945cd4f6e95c437') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_interrupted_restore_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1e5034279578f5b8e3fa9d39d4a02cc2aba9efb18604d13fcf6af8fa159309e6') {throw 'Source pin mismatch'}
           if ((Get-FileHash -LiteralPath 'public_profile_fixture.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '409a3ab4416cc025a284e175362e739f0bf1ae6ad4df01a68b8a00f783747945') {throw 'Source pin mismatch'}
           if ((Get-FileHash -LiteralPath 'public_sid_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e399dfed79d42bc6d423deb74ea555f662bb6c45ce06cb0f7458aaf9a5f7c9b2') {throw 'Source pin mismatch'}
-          if ((Get-FileHash -LiteralPath 'public_sid_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2656f5a4d31f516a113332da9812432796d9e1669bf162991bfcddd0a8bf627b') {throw 'Source pin mismatch'}
-          & ./public_sid_stage.ps1
+          & ./public_interrupted_restore_stage.ps1
