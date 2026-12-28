@@ -99,8 +99,8 @@ try {
     Verify-Publisher (Join-Path $py 'python314.dll') 'Python Software Foundation'
 
     $expected=if($arch -eq 'x64') {'8664'} else {'aa64'}
-    & $exe -I -S -B (Join-Path $PWD 'public_boot_evidence.py') $expected
-    if($LASTEXITCODE -ne 0){throw 'Public boot-evidence qualification failed'}
+    & $exe -I -S -B (Join-Path $PWD 'public_memory_counters.py') $expected
+    if($LASTEXITCODE -ne 0){throw 'Public memory-counter qualification failed'}
 } finally {
     # Preserve console evidence; runner-local temporary data is ephemeral.
 }

@@ -1,7 +1,7 @@
-name: Public boot evidence availability
+name: Public process memory counters
 on:
   push:
-    branches: [public-boot-evidence]
+    branches: [public-memory-counters]
 permissions:
   contents: read
 concurrency:
@@ -16,16 +16,16 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Read-only native boot event evidence
+      - name: Public native process memory counters
         shell: pwsh
         env:
           PROBE_ARCH: x64
         run: |
           $ErrorActionPreference='Stop'
           if ((Get-FileHash -LiteralPath '.gitattributes' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da') {throw 'Source pin mismatch'}
-          if ((Get-FileHash -LiteralPath 'public_boot_evidence.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd0912ef678a0f4913dded2851a5e190f3054ea24f39508344f67300518f83f90') {throw 'Source pin mismatch'}
-          if ((Get-FileHash -LiteralPath 'public_boot_evidence_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '67280f0924c041021ef564f175b2bd782b71d2ea7d35b64d47a9738b8dfbd50e') {throw 'Source pin mismatch'}
-          & ./public_boot_evidence_stage.ps1
+          if ((Get-FileHash -LiteralPath 'public_memory_counters.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '32b2ef2d5c5f467cddc66b926dee34784563a4e529933fc64ecb3437e850d29b') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_memory_counters_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '913a34fa7f14b1b36ec8603f4b4717d6658f895f8936879b8858a95f511dd9de') {throw 'Source pin mismatch'}
+          & ./public_memory_counters_stage.ps1
   arm64:
     if: github.event.repository.visibility == 'public'
     needs: x64
@@ -35,13 +35,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Read-only native boot event evidence
+      - name: Public native process memory counters
         shell: pwsh
         env:
           PROBE_ARCH: arm64
         run: |
           $ErrorActionPreference='Stop'
           if ((Get-FileHash -LiteralPath '.gitattributes' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da') {throw 'Source pin mismatch'}
-          if ((Get-FileHash -LiteralPath 'public_boot_evidence.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd0912ef678a0f4913dded2851a5e190f3054ea24f39508344f67300518f83f90') {throw 'Source pin mismatch'}
-          if ((Get-FileHash -LiteralPath 'public_boot_evidence_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '67280f0924c041021ef564f175b2bd782b71d2ea7d35b64d47a9738b8dfbd50e') {throw 'Source pin mismatch'}
-          & ./public_boot_evidence_stage.ps1
+          if ((Get-FileHash -LiteralPath 'public_memory_counters.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '32b2ef2d5c5f467cddc66b926dee34784563a4e529933fc64ecb3437e850d29b') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_memory_counters_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '913a34fa7f14b1b36ec8603f4b4717d6658f895f8936879b8858a95f511dd9de') {throw 'Source pin mismatch'}
+          & ./public_memory_counters_stage.ps1
