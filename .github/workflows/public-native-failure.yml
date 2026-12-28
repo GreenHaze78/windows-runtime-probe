@@ -1,0 +1,58 @@
+name: Public native no-launch and partial ownership fixture
+on:
+  push:
+    branches: [public-native-failure-20261228]
+    paths:
+      - '.github/workflows/public-native-failure.yml'
+      - 'failure_probe.py'
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native public synthetic failure fixture
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: |
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash -LiteralPath 'failure_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '88abcdd39edc0272004f2f9b39cd6478b4308340a12505496163a3cdb43c3d8f'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3a74aac4ada80f490923ec9c6423967a1c0dda6d55dd02d72f969aa3da6bae0b'){throw 'Stage pin mismatch'}
+          $folder=Join-Path $env:RUNNER_TEMP ('public-failure-' + [guid]::NewGuid().ToString('N'))
+          $null=New-Item -ItemType Directory -Path $folder
+          Copy-Item -LiteralPath 'failure_probe.py' -Destination (Join-Path $folder 'guardian_probe.py')
+          Copy-Item -LiteralPath 'stage.ps1' -Destination (Join-Path $folder 'stage.ps1')
+          Push-Location $folder
+          try { & ./stage.ps1 } finally { Pop-Location }
+  arm64:
+    if: always() && github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native public synthetic failure fixture
+        shell: pwsh
+        env:
+          PROBE_ARCH: arm64
+        run: |
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash -LiteralPath 'failure_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '88abcdd39edc0272004f2f9b39cd6478b4308340a12505496163a3cdb43c3d8f'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3a74aac4ada80f490923ec9c6423967a1c0dda6d55dd02d72f969aa3da6bae0b'){throw 'Stage pin mismatch'}
+          $folder=Join-Path $env:RUNNER_TEMP ('public-failure-' + [guid]::NewGuid().ToString('N'))
+          $null=New-Item -ItemType Directory -Path $folder
+          Copy-Item -LiteralPath 'failure_probe.py' -Destination (Join-Path $folder 'guardian_probe.py')
+          Copy-Item -LiteralPath 'stage.ps1' -Destination (Join-Path $folder 'stage.ps1')
+          Push-Location $folder
+          try { & ./stage.ps1 } finally { Pop-Location }
