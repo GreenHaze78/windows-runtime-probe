@@ -1,0 +1,47 @@
+name: Public exact profile SID enumeration
+on:
+  push:
+    branches: [public-profile-sid-enum]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Public native exact profile SID enumeration
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((Get-FileHash -LiteralPath '.gitattributes' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_profile_sid_enum.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '21b6036e1ee0fcc76f79db131c7777b06c41dd7b9c445d918056db237bbb245a') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_profile_sid_enum_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9b9be56a54165287b011a33f5e93e46c58e2642e92b6ce52bf6164d97885f891') {throw 'Source pin mismatch'}
+          & ./public_profile_sid_enum_stage.ps1
+  arm64:
+    if: github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Public native exact profile SID enumeration
+        shell: pwsh
+        env:
+          PROBE_ARCH: arm64
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((Get-FileHash -LiteralPath '.gitattributes' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_profile_sid_enum.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '21b6036e1ee0fcc76f79db131c7777b06c41dd7b9c445d918056db237bbb245a') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_profile_sid_enum_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9b9be56a54165287b011a33f5e93e46c58e2642e92b6ce52bf6164d97885f891') {throw 'Source pin mismatch'}
+          & ./public_profile_sid_enum_stage.ps1

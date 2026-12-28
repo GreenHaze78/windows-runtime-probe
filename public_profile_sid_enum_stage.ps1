@@ -95,11 +95,12 @@ try {
     foreach($f in Get-ChildItem -LiteralPath $py -File | Where-Object {$_.Extension -in '.exe','.dll','.pyd'}) { Verify-PE $f.FullName }
     $exe=Join-Path $py 'python.exe'
     Verify-Publisher $exe 'Python Software Foundation'
+    Verify-Publisher (Join-Path $py 'pythonw.exe') 'Python Software Foundation'
     Verify-Publisher (Join-Path $py 'python314.dll') 'Python Software Foundation'
 
     $expected=if($arch -eq 'x64') {'8664'} else {'aa64'}
-    & $exe -I -S -B (Join-Path $PWD 'enum_positive_control.py')
-    if($LASTEXITCODE -ne 0){throw 'Public read-only enumeration qualification failed'}
+    & $exe -I -S -B (Join-Path $PWD 'public_profile_sid_enum.py') $expected
+    if($LASTEXITCODE -ne 0){throw 'Public profile SID enumeration qualification failed'}
 } finally {
     # Preserve console evidence; runner-local temporary data is ephemeral.
 }
