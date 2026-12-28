@@ -99,8 +99,8 @@ try {
     Verify-Publisher (Join-Path $py 'python314.dll') 'Python Software Foundation'
 
     $expected=if($arch -eq 'x64') {'8664'} else {'aa64'}
-    & $exe -I -S -B (Join-Path $PWD 'public_interrupted_restore.py') (Join-Path $env:RUNNER_TEMP ('public-guarded-' + [guid]::NewGuid().ToString('N'))) $expected
-    if($LASTEXITCODE -ne 0){throw 'Public interrupted restoration failed'}
+    & $exe -I -S -B (Join-Path $PWD 'public_boot_evidence.py') $expected
+    if($LASTEXITCODE -ne 0){throw 'Public boot-evidence qualification failed'}
 } finally {
     # Preserve console evidence; runner-local temporary data is ephemeral.
 }
