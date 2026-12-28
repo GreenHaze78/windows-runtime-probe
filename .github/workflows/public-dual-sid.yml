@@ -1,0 +1,55 @@
+name: Public dual SID comparison
+on:
+  push:
+    branches: [public-dual-sid-comparison]
+permissions:
+  contents: read
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native public SID comparison
+        shell: pwsh
+        env:
+          PROBE_ARCH: x64
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((Get-FileHash -LiteralPath '.gitattributes' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'guardian_pipe_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'guardian_query_appcontainer.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7679800a755ec7e31e5d5ae5ea949ac165e29a7e9b0d13aa0424eb0960d93dec') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'guardian_query_pipe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '063413caf43a254064e17be82514346cef92aa9eb53ebf0c4c7a384e3f97f4ea') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_profile_fixture.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '409a3ab4416cc025a284e175362e739f0bf1ae6ad4df01a68b8a00f783747945') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_sid_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e399dfed79d42bc6d423deb74ea555f662bb6c45ce06cb0f7458aaf9a5f7c9b2') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_sid_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2656f5a4d31f516a113332da9812432796d9e1669bf162991bfcddd0a8bf627b') {throw 'Source pin mismatch'}
+          & ./public_sid_stage.ps1
+  arm64:
+    if: github.event.repository.visibility == 'public'
+    needs: x64
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native public SID comparison
+        shell: pwsh
+        env:
+          PROBE_ARCH: arm64
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((Get-FileHash -LiteralPath '.gitattributes' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'guardian_pipe_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5400ab15dfdfaf0cb4f68b6ef97d1e662c0df17a97f492e9a18f2570b90cd4fe') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'guardian_query_appcontainer.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7679800a755ec7e31e5d5ae5ea949ac165e29a7e9b0d13aa0424eb0960d93dec') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'guardian_query_pipe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '063413caf43a254064e17be82514346cef92aa9eb53ebf0c4c7a384e3f97f4ea') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_profile_fixture.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '409a3ab4416cc025a284e175362e739f0bf1ae6ad4df01a68b8a00f783747945') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_sid_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e399dfed79d42bc6d423deb74ea555f662bb6c45ce06cb0f7458aaf9a5f7c9b2') {throw 'Source pin mismatch'}
+          if ((Get-FileHash -LiteralPath 'public_sid_stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2656f5a4d31f516a113332da9812432796d9e1669bf162991bfcddd0a8bf627b') {throw 'Source pin mismatch'}
+          & ./public_sid_stage.ps1
