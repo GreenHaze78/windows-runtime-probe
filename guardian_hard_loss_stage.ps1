@@ -99,8 +99,8 @@ try {
     Verify-Publisher (Join-Path $py 'python314.dll') 'Python Software Foundation'
 
     $expected=if($arch -eq 'x64') {'8664'} else {'aa64'}
-    & $exe -I -S -B (Join-Path $PWD 'guardian_serial_appcontainer.py') (Join-Path $env:RUNNER_TEMP ('public-guarded-' + [guid]::NewGuid().ToString('N'))) $expected
-    if($LASTEXITCODE -ne 0){throw 'Public nested job qualification failed'}
+    & $exe -I -S -B (Join-Path $PWD 'guardian_hard_loss_probe.py') (Join-Path $env:RUNNER_TEMP ('public-guarded-' + [guid]::NewGuid().ToString('N'))) $expected
+    if($LASTEXITCODE -ne 0){throw 'Public hard guardian-loss qualification failed'}
 } finally {
     # Preserve console evidence; runner-local temporary data is ephemeral.
 }
