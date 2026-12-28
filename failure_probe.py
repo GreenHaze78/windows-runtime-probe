@@ -275,7 +275,7 @@ def main(base,expected):
         for row in reversed(objects):
             h=row['h']
             if identity(h)!=row['id'] or snap(h)!=row['granted']:raise PermissionError('restoration identity/descriptor changed')
-            writeacl(h,row['base'])
+            writeacl(h,row['base'][3])
             if snap(h)!=row['base'] or identity(h)!=row['id']:raise RuntimeError('exact ACL restoration failed')
             row['changed']=False;journal.append('restored',key=row['key'],baseline=desc_digest(row['base']))
         journal.append('profile_delete_intent')
@@ -406,7 +406,7 @@ def main(base,expected):
             try:
                 if row['changed'] and row['base'] is not None:
                     if identity(h)!=row['id']:raise RuntimeError('emergency object identity differs')
-                    writeacl(h,row['base'])
+                    writeacl(h,row['base'][3])
                     if snap(h)!=row['base']:raise RuntimeError('emergency exact ACL restoration failed')
                     row['changed']=False
                 if row['close_attempted']:raise RuntimeError('prior native close unverified')

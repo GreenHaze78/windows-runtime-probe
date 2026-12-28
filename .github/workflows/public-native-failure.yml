@@ -25,7 +25,7 @@ jobs:
           PROBE_ARCH: x64
         run: |
           $ErrorActionPreference='Stop'
-          if((Get-FileHash -LiteralPath 'failure_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '88abcdd39edc0272004f2f9b39cd6478b4308340a12505496163a3cdb43c3d8f'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'failure_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '457b27feafcaf5d5529b7a060cd49700a17fe327226066858674c77034ce7c22'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3a74aac4ada80f490923ec9c6423967a1c0dda6d55dd02d72f969aa3da6bae0b'){throw 'Stage pin mismatch'}
           $folder=Join-Path $env:RUNNER_TEMP ('public-failure-' + [guid]::NewGuid().ToString('N'))
           $null=New-Item -ItemType Directory -Path $folder
@@ -48,7 +48,7 @@ jobs:
           PROBE_ARCH: arm64
         run: |
           $ErrorActionPreference='Stop'
-          if((Get-FileHash -LiteralPath 'failure_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '88abcdd39edc0272004f2f9b39cd6478b4308340a12505496163a3cdb43c3d8f'){throw 'Source pin mismatch'}
+          if((Get-FileHash -LiteralPath 'failure_probe.py' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '457b27feafcaf5d5529b7a060cd49700a17fe327226066858674c77034ce7c22'){throw 'Source pin mismatch'}
           if((Get-FileHash -LiteralPath 'stage.ps1' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3a74aac4ada80f490923ec9c6423967a1c0dda6d55dd02d72f969aa3da6bae0b'){throw 'Stage pin mismatch'}
           $folder=Join-Path $env:RUNNER_TEMP ('public-failure-' + [guid]::NewGuid().ToString('N'))
           $null=New-Item -ItemType Directory -Path $folder
