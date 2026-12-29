@@ -1,0 +1,79 @@
+# REVIEW ONLY. Not approved for publication or execution.
+name: Minimal public Windows native Python diagnostic
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  native-python:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: X64
+            machine: '0x8664'
+          - runner: windows-11-arm
+            arch: ARM64
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    name: Native Python ${{ matrix.arch }}
+    steps:
+      - name: Verify existing native Python
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne $env:EXPECTED_ARCH) {
+            throw 'Unexpected runner label'
+          }
+          $python = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+          if (-not $python -or -not $python.Source) {
+            throw 'Preinstalled Python not available; no installation permitted'
+          }
+          $source = @'
+          import ctypes as C
+          from ctypes import wintypes as W
+          import json
+          import struct
+          import sys
+
+          def require(value, message):
+              if not value:
+                  raise SystemExit(message)
+
+          expected = int(sys.argv[1], 16)
+          require(expected in (0x8664, 0xaa64), "Unexpected architecture constant")
+          require(sys.platform == "win32" and C.sizeof(C.c_void_p) == 8, "Native 64-bit Windows required")
+          k = C.WinDLL("kernel32.dll", winmode=0x800, use_last_error=True)
+          k.GetCurrentProcess.argtypes = []
+          k.GetCurrentProcess.restype = W.HANDLE
+          query = k.IsWow64Process2
+          query.argtypes = [W.HANDLE, C.POINTER(W.USHORT), C.POINTER(W.USHORT)]
+          query.restype = W.BOOL
+          process, native = W.USHORT(), W.USHORT()
+          require(query(k.GetCurrentProcess(), C.byref(process), C.byref(native)), "Architecture query failed")
+          require(process.value == 0 and native.value == expected, "Emulated or unexpected process refused")
+          # Check the actual Python executable's PE machine, not just environment labels.
+          with open(sys.executable, "rb") as file:
+              header = file.read(64)
+              require(len(header) == 64 and header[:2] == b"MZ", "Invalid executable header")
+              offset = struct.unpack_from("<I", header, 60)[0]
+              require(64 <= offset <= 1048576, "PE offset refused")
+              file.seek(offset)
+              pe = file.read(6)
+              require(len(pe) == 6 and pe[:4] == b"PE\0\0", "Invalid PE signature")
+              require(struct.unpack_from("<H", pe, 4)[0] == expected, "Executable architecture differs")
+          require(sum(range(10)) == 45, "Basic Python execution failed")
+          print(json.dumps({"result": "PASS_NATIVE_PYTHON_DIAGNOSTIC", "native_machine": hex(native.value),
+                            "process_machine": hex(process.value), "python": ".".join(map(str, sys.version_info[:3]))}))
+          '@
+          & $python.Source -I -S -B -c $source $env:EXPECTED_MACHINE
+          if ($LASTEXITCODE -ne 0) { throw 'Native Python diagnostic failed' }
