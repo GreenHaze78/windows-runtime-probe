@@ -1,0 +1,194 @@
+# REVIEW ONLY. Separate public synthetic component diagnostic.
+name: Public native NTFS stream custody diagnostic
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  native-stream:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: X64
+            machine: '0x8664'
+          - runner: windows-11-arm
+            arch: ARM64
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    name: Native NTFS stream ${{ matrix.arch }}
+    steps:
+      - name: Verify synthetic native file and named stream custody
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne $env:EXPECTED_ARCH) {
+            throw 'Unexpected runner label'
+          }
+          $python = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+          if (-not $python -or -not $python.Source) { throw 'Existing Python unavailable; no installation permitted' }
+          $source = @'
+          """Independent public-only synthetic NTFS stream custody diagnostic.
+          No application assets, ACL modification, profiles, privileged actions,
+          downloads, network access, recovery code or real user files.
+          """
+          import ctypes as C
+          from ctypes import wintypes as W
+          from contextlib import contextmanager, ExitStack
+          from pathlib import Path
+          import hashlib,json,os,sys,tempfile
+          
+          def need(v, message):
+              if not v:raise RuntimeError(message)
+          
+          def main():
+              expected=int(sys.argv[1],16)
+              need(sys.platform=="win32" and expected in (0x8664,0xaa64),"Native Windows required")
+              k=C.WinDLL("kernel32.dll",winmode=0x800,use_last_error=True)
+              a=C.WinDLL("advapi32.dll",winmode=0x800,use_last_error=True)
+              def bind(lib,name,result,*args):
+                  f=getattr(lib,name);f.restype=result;f.argtypes=args;return f
+              H=W.HANDLE;D=W.DWORD;P=C.c_void_p;B=W.BOOL;S=W.LPCWSTR
+              invalid=C.c_void_p(-1).value
+              cur=bind(k,"GetCurrentProcess",H)
+              arch=bind(k,"IsWow64Process2",B,H,C.POINTER(W.USHORT),C.POINTER(W.USHORT))
+              proc,native=W.USHORT(),W.USHORT()
+              need(arch(cur(),C.byref(proc),C.byref(native)) and proc.value==0 and native.value==expected,"Wrong architecture")
+              create=bind(k,"CreateFileW",H,S,D,D,P,D,D,H)
+              close=bind(k,"CloseHandle",B,H)
+              get_type=bind(k,"GetFileType",D,H)
+              read=bind(k,"ReadFile",B,H,P,D,C.POINTER(D),P)
+              write=bind(k,"WriteFile",B,H,P,D,C.POINTER(D),P)
+              flush=bind(k,"FlushFileBuffers",B,H)
+              final=bind(k,"GetFinalPathNameByHandleW",D,H,W.LPWSTR,D,D)
+              class Info(C.Structure):
+                  _fields_=[("attrs",D),("created",W.FILETIME),("access",W.FILETIME),("written",W.FILETIME),
+                            ("volume",D),("high",D),("low",D),("links",D),("idxhi",D),("idxlo",D)]
+              info=bind(k,"GetFileInformationByHandle",B,H,C.POINTER(Info))
+              class Stream(C.Structure):
+                  _fields_=[("size",C.c_longlong),("name",W.WCHAR*296)]
+              first=bind(k,"FindFirstStreamW",H,S,C.c_int,C.POINTER(Stream),D)
+              nxt=bind(k,"FindNextStreamW",B,H,C.POINTER(Stream))
+              findclose=bind(k,"FindClose",B,H)
+              security=bind(a,"GetFileSecurityW",B,S,D,P,D,C.POINTER(D))
+              volume=bind(k,"GetVolumeInformationW",B,S,W.LPWSTR,D,C.POINTER(D),C.POINTER(D),C.POINTER(D),W.LPWSTR,D)
+              READ,WRITE=0x80000000,0x40000000
+              EXISTING,NEW=3,1
+              FLAGS=0x00200000|0x08000000
+              DATA,ZONE="::$DATA",":Zone.Identifier:$DATA"
+              def opened(path,access,share,disposition):
+                  return create(str(path),access,share,None,disposition,FLAGS,None)
+              @contextmanager
+              def handle(path,access,share,disposition):
+                  h=opened(path,access,share,disposition)
+                  need(h not in (0,None,invalid),"Exact fixture open failed")
+                  try:yield h
+                  finally:need(close(h),"Handle close failed")
+              def refused(path,access,share,disposition,codes):
+                  h=opened(path,access,share,disposition)
+                  if h not in (0,None,invalid):
+                      need(close(h),"Unexpected handle close failed")
+                      raise RuntimeError("Unexpected open success")
+                  need(C.get_last_error() in codes,"Unexpected refusal reason")
+              def identity(h,path,n,zone=False):
+                  x=Info()
+                  need(get_type(h)==1 and info(h,C.byref(x)),"Not disk file")
+                  need(not x.attrs & (0x10|0x400) and x.links==1 and (x.idxhi or x.idxlo),"Unsafe identity")
+                  need((x.high<<32|x.low)==n,"Stream size differs")
+                  buf=C.create_unicode_buffer(4096);count=final(h,buf,len(buf),0)
+                  need(0<count<len(buf),"Canonical name unavailable")
+                  want="\\\\?\\"+str(path)
+                  names={want.casefold()} if not zone else {(want+ZONE).casefold(),(want+":Zone.Identifier").casefold()}
+                  need(buf.value.casefold() in names,"Canonical stream path differs")
+                  return x.volume,x.idxhi,x.idxlo
+              def contents(h,length):
+                  need(0<=length<=65536,"Bound refused")
+                  b=C.create_string_buffer(length+1);n=D()
+                  need(read(h,b,length+1,C.byref(n),None) and n.value==length,"Exact read differs")
+                  return b.raw[:length]
+              def put(path,value):
+                  with handle(path,WRITE,0,NEW) as h:
+                      b=C.create_string_buffer(value);n=D()
+                      need(write(h,b,len(value),C.byref(n),None) and n.value==len(value) and flush(h),"Exact durable fixture write failed")
+              def inventory(path):
+                  s=Stream();h=first(str(path),0,C.byref(s),0)
+                  need(h not in (0,None,invalid),"Stream enumeration failed")
+                  names={}
+                  try:
+                      while True:
+                          need(s.name not in names and len(names)<8 and 0<=s.size<=65536,"Unexpected stream inventory")
+                          names[s.name]=s.size
+                          if not nxt(h,C.byref(s)):
+                              need(C.get_last_error()==38,"Stream enumeration uncertain");break
+                  finally:need(findclose(h),"Stream enumeration close failed")
+                  return names
+              def permitted(path):
+                  rows=inventory(path)
+                  if DATA not in rows or not set(rows)<={DATA,ZONE}:raise PermissionError("Unknown data stream")
+                  return rows
+              def sd(path):
+                  n=D()
+                  need(not security(str(path),7,None,0,C.byref(n)) and C.get_last_error()==122 and 0<n.value<=65536,"Security descriptor size unavailable")
+                  buf=C.create_string_buffer(n.value)
+                  need(security(str(path),7,buf,len(buf),C.byref(n)),"Read-only security descriptor failed")
+                  return buf.raw[:n.value]
+              temp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+              need(temp.is_absolute() and len(temp.drive)==2,"Local runner temp required")
+              fs=C.create_unicode_buffer(32);flags=D()
+              need(volume(temp.drive+"\\",None,0,None,None,C.byref(flags),fs,len(fs)) and fs.value=="NTFS" and flags.value&8,"NTFS persistent ACL required")
+              body=b"public synthetic data only\n";origin=b"[ZoneTransfer]\r\nZoneId=3\r\n"
+              with tempfile.TemporaryDirectory(prefix="public-stream-fixture-",dir=temp) as folder:
+                  root=Path(folder)
+                  source=root/"source.dat";copy=root/"fresh.dat";plain=root/"plain.dat";extra=root/"extra.dat"
+                  put(source,body);put(str(source)+ZONE,origin);put(plain,body);put(extra,body);put(str(extra)+":Unexpected:$DATA",b"fixture")
+                  before=sd(source)
+                  need(permitted(source)=={DATA:len(body),ZONE:len(origin)},"Source inventory differs")
+                  need(permitted(plain)=={DATA:len(body)},"Absence case differs")
+                  need(set(inventory(extra))=={DATA,":Unexpected:$DATA"},"Unknown name not detected")
+                  try:permitted(extra)
+                  except PermissionError:pass
+                  else:raise RuntimeError("Unexpected stream admitted")
+                  with ExitStack() as stack:
+                      src=stack.enter_context(handle(source,READ,1,EXISTING))
+                      src_zone=stack.enter_context(handle(str(source)+ZONE,READ,1,EXISTING))
+                      sid=identity(src,source,len(body));need(identity(src_zone,source,len(origin),True)==sid,"Source ADS identity differs")
+                      original=contents(src,len(body));zone=contents(src_zone,len(origin))
+                      need(original==body and zone==origin,"Fixture bytes differ")
+                      # No writes are attempted; probe open rights only, close/fail on unexpected success.
+                      refused(source,WRITE,1,EXISTING,{32});refused(str(source)+ZONE,WRITE,1,EXISTING,{32})
+                      refused(source,0x10000,1,EXISTING,{32})
+                      put(copy,original)
+                      dst=stack.enter_context(handle(copy,READ,1,EXISTING))
+                      did=identity(dst,copy,len(body));need(did[0]==sid[0] and did!=sid,"Not distinct same-volume copy")
+                      need(inventory(copy)=={DATA:len(body)},"Fresh destination was not empty of ADS")
+                      put(str(copy)+ZONE,zone)
+                      dst_zone=stack.enter_context(handle(str(copy)+ZONE,READ,1,EXISTING))
+                      need(identity(dst_zone,copy,len(origin),True)==did,"Destination ADS identity differs")
+                      need(contents(dst,len(body))==original and contents(dst_zone,len(origin))==zone,"Fresh readback differs")
+                      need(inventory(copy)=={DATA:len(body),ZONE:len(origin)},"Fresh stream inventory differs")
+                      need(sd(source)==before and inventory(source)=={DATA:len(body),ZONE:len(origin)},"Source security or stream inventory changed")
+                      need(identity(src,source,len(body))==sid and identity(src_zone,source,len(origin),True)==sid,"Source identity changed")
+                  with handle(source,READ,1,EXISTING) as h, handle(str(source)+ZONE,READ,1,EXISTING) as z:
+                      need(identity(h,source,len(body))==sid and identity(z,source,len(origin),True)==sid,"Source changed after close")
+                      need(contents(h,len(body))==body and contents(z,len(origin))==origin and sd(source)==before,"Source bytes/security changed")
+                  # Confirm CREATE_NEW refuses preexisting primary and ADS after read leases close.
+                  refused(copy,WRITE,0,NEW,{80,183});refused(str(copy)+ZONE,WRITE,0,NEW,{80,183})
+                  need(inventory(copy)=={DATA:len(body),ZONE:len(origin)},"Copy changed after refusal")
+              need(not root.exists(),"Fixture cleanup failed")
+              print(json.dumps({"result":"PASS_PUBLIC_NATIVE_STREAM_CUSTODY","native_machine":hex(native.value),
+                                "process_machine":hex(proc.value),"primary_sha256":hashlib.sha256(body).hexdigest(),
+                                "origin_sha256":hashlib.sha256(origin).hexdigest(),"source_unchanged":True,
+                                "distinct_identity":True,"fixture_removed":True}))
+          if __name__=="__main__":main()
+          '@
+          & $python.Source -I -S -B -c $source $env:EXPECTED_MACHINE
+          if ($LASTEXITCODE -ne 0) { throw 'Native NTFS stream custody diagnostic failed' }
