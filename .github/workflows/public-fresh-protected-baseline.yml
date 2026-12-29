@@ -1,0 +1,162 @@
+# REVIEW ONLY. Separate public fresh baseline component diagnostic.
+name: Public native fresh protected baseline diagnostic
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  native-baseline:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: X64
+            machine: '0x8664'
+          - runner: windows-11-arm
+            arch: ARM64
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    name: Native protected baseline ${{ matrix.arch }}
+    steps:
+      - name: Verify fresh protected descriptor and read-only reattachment
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne $env:EXPECTED_ARCH) {
+            throw 'Unexpected runner label'
+          }
+          $python = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+          if (-not $python -or -not $python.Source) { throw 'Existing Python unavailable; no installation permitted' }
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $source = @'
+          """Public generic fresh protected object baseline test. Runner temp only."""
+          import ctypes as C
+          from ctypes import wintypes as W
+          from contextlib import contextmanager
+          from pathlib import Path
+          import hashlib,json,os,re,struct,sys,tempfile
+          
+          def require(v,why):
+              if not v:raise RuntimeError(why)
+          
+          def main():
+              machine=int(sys.argv[1],16);user=sys.argv[2]
+              require(sys.platform=='win32' and machine in (0x8664,0xaa64) and re.fullmatch(r'S-1-[0-9]+(?:-[0-9]+){1,15}',user),'Expected native runner and ordinary current user SID')
+              k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+              a=C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True)
+              H=W.HANDLE;D=W.DWORD;P=C.c_void_p;B=W.BOOL;S=W.LPCWSTR
+              def b(lib,n,r,*args):
+                  f=getattr(lib,n);f.restype=r;f.argtypes=args;return f
+              invalid=C.c_void_p(-1).value
+              cur=b(k,'GetCurrentProcess',H);query=b(k,'IsWow64Process2',B,H,C.POINTER(W.USHORT),C.POINTER(W.USHORT))
+              p,n=W.USHORT(),W.USHORT()
+              require(query(cur(),C.byref(p),C.byref(n)) and p.value==0 and n.value==machine,'Unexpected architecture')
+              class SA(C.Structure):_fields_=[('length',D),('descriptor',P),('inherit',B)]
+              class F(C.Structure):_fields_=[('attrs',D),('created',W.FILETIME),('access',W.FILETIME),('written',W.FILETIME),('serial',D),('hi',D),('lo',D),('links',D),('indexhi',D),('indexlo',D)]
+              create=b(k,'CreateFileW',H,S,D,D,P,D,D,H)
+              mkdir=b(k,'CreateDirectoryW',B,S,C.POINTER(SA))
+              close=b(k,'CloseHandle',B,H);free=b(k,'LocalFree',P,P)
+              get=b(a,'GetSecurityInfo',D,H,C.c_int,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
+              put=b(a,'SetSecurityInfo',D,H,C.c_int,D,P,P,P,P)
+              control=b(a,'GetSecurityDescriptorControl',B,P,C.POINTER(C.c_ushort),C.POINTER(D))
+              sddl=b(a,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,S,D,C.POINTER(P),C.POINTER(D))
+              getdacl=b(a,'GetSecurityDescriptorDacl',B,P,C.POINTER(B),C.POINTER(P),C.POINTER(B))
+              valid=b(a,'IsValidAcl',B,P);valid_sid=b(a,'IsValidSid',B,P);length=b(a,'GetLengthSid',D,P)
+              owner_sid=b(a,'GetSecurityDescriptorOwner',B,P,C.POINTER(P),C.POINTER(B))
+              info=b(k,'GetFileInformationByHandle',B,H,C.POINTER(F));typ=b(k,'GetFileType',D,H)
+              final=b(k,'GetFinalPathNameByHandleW',D,H,W.LPWSTR,D,D)
+              write=b(k,'WriteFile',B,H,P,D,C.POINTER(D),P);flush=b(k,'FlushFileBuffers',B,H)
+              read=b(k,'ReadFile',B,H,P,D,C.POINTER(D),P)
+              vol=b(k,'GetVolumeInformationW',B,S,W.LPWSTR,D,C.POINTER(D),C.POINTER(D),C.POINTER(D),W.LPWSTR,D)
+              READ=0x80000000;WRITE=0x40000000;RC=0x20000;WD=0x40000
+              EXISTING=3;NEW=1;RP=0x200000;DIR=0x2000000;SEQ=0x08000000
+              def sid(q):
+                  require(q and valid_sid(q),'Invalid SID')
+                  size=length(q);require(8<=size<=68,'SID extent');return C.string_at(q,size)
+              def acl(q):
+                  require(q and valid(q),'Invalid DACL')
+                  size=struct.unpack('<H',C.string_at(q.value+2,2))[0]
+                  require(8<=size<=65535,'DACL extent')
+                  return C.string_at(q,size)
+              def snapshot(h):
+                  o=P();g=P();d=P();sd=P()
+                  require(get(h,1,7,C.byref(o),C.byref(g),C.byref(d),None,C.byref(sd))==0 and sd,'Descriptor read failed')
+                  try:
+                      ct=C.c_ushort();rev=D()
+                      require(control(sd,C.byref(ct),C.byref(rev)) and ct.value&4 and not ct.value&8,'Absent/defaulted DACL')
+                      return sid(o),sid(g),ct.value&0x150c,acl(d)
+                  finally:require(not free(sd),'Descriptor release failed')
+              def identity(h,path,directory):
+                  v=F();out=C.create_unicode_buffer(4096)
+                  require(typ(h)==1 and info(h,C.byref(v)) and not v.attrs&0x400 and bool(v.attrs&16)==directory and (v.indexhi|v.indexlo),'Ordinary identity required')
+                  require(directory or v.links==1,'Hardlink refused')
+                  size=final(h,out,len(out),0)
+                  require(0<size<len(out) and out.value.casefold()==('\\\\?\\'+str(path)).casefold(),'Canonical path differs')
+                  return v.serial,v.indexhi,v.indexlo
+              @contextmanager
+              def opened(path,access,share,disposition,flags,desc=None):
+                  h=create(str(path),access,share,desc,disposition,flags,None)
+                  require(h not in (None,0,invalid),'Fixture handle acquisition failed')
+                  try:yield h
+                  finally:require(close(h),'Fixture handle close failed')
+              def normalize(h,path,directory,wanted_owner,wanted_acl):
+                  i=identity(h,path,directory);before=snapshot(h)
+                  require(before[0]==wanted_owner and before[3]==wanted_acl and before[2]&0x1004==0x1004 and not before[2]&~0x1504,'Fresh protected baseline differs')
+                  if not before[2]&0x400:
+                      same=C.create_string_buffer(before[3],len(before[3]))
+                      require(put(h,1,0x80000004,None,None,same,None)==0,'Same-DACL normalization refused')
+                  after=snapshot(h)
+                  require(after==(*before[:2],before[2]|0x400,before[3]) and identity(h,path,directory)==i,'Normalization changed security semantics')
+                  return i,after
+              temp=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+              fs=C.create_unicode_buffer(32);flags=D()
+              require(len(temp.drive)==2 and vol(temp.drive+'\\',None,0,None,None,C.byref(flags),fs,len(fs)) and fs.value=='NTFS' and flags.value&8,'Persistent local NTFS required')
+              sd=P()
+              require(sddl('O:'+user+'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;'+user+')',1,C.byref(sd),None) and sd,'Descriptor creation failed')
+              try:
+                  present=B();defaulted=B();pointer=P();owner=P()
+                  require(getdacl(sd,C.byref(present),C.byref(pointer),C.byref(defaulted)) and present.value and not defaulted.value and owner_sid(sd,C.byref(owner),C.byref(defaulted)),'Explicit protected DACL missing')
+                  wanted_acl=acl(pointer);wanted_owner=sid(owner);sa=SA(C.sizeof(SA),sd,False)
+                  with tempfile.TemporaryDirectory(prefix='public-fresh-baseline-',dir=temp) as folder:
+                      root=Path(folder);directory=root/'fresh';file=directory/'fixture.dat';source=root/'untouched.dat'
+                      source.write_bytes(b'public untouched fixture')
+                      with opened(source,READ|RC,1,EXISTING,RP|SEQ) as sh:
+                          source_id=identity(sh,source,False);source_sd=snapshot(sh)
+                          # Normalize only the newly created empty directory before children exist.
+                          require(mkdir(str(directory),C.byref(sa)),'Fresh explicit directory refused')
+                          with opened(directory,READ|RC|WD,3,EXISTING,RP|DIR) as dh:
+                              di,ds=normalize(dh,directory,True,wanted_owner,wanted_acl)
+                              data=b'public fresh protected fixture'
+                              with opened(file,WRITE|RC|WD,0,NEW,RP|0x80,C.byref(sa)) as fh:
+                                  fi,ss=normalize(fh,file,False,wanted_owner,wanted_acl)
+                                  buf=C.create_string_buffer(data);w=D()
+                                  require(write(fh,buf,len(data),C.byref(w),None) and w.value==len(data) and flush(fh),'Fresh write/flush failed')
+                              with opened(file,READ|RC,1,EXISTING,RP|SEQ) as rd:
+                                  require(identity(rd,file,False)==fi and snapshot(rd)==ss,'Fresh file readback differs')
+                                  buf=C.create_string_buffer(len(data)+1);got=D()
+                                  require(read(rd,buf,len(buf),C.byref(got),None) and got.value==len(data) and buf.raw[:got.value]==data,'Fresh content differs')
+                                  # Same handle-sharing combination used for future read-only baseline
+                                  # acquisition. No setters or grants on this reattached handle.
+                                  with opened(file,RC|WD|0x80,1,EXISTING,RP|DIR) as q:
+                                      require(identity(q,file,False)==fi and snapshot(q)==ss,'Read-only baseline acquisition differs')
+                              require(identity(dh,directory,True)==di and snapshot(dh)==ds,'Fresh directory descriptor differs')
+                          with opened(directory,RC|WD|0x80,1,EXISTING,RP|DIR) as q:
+                              require(identity(q,directory,True)==di and snapshot(q)==ds,'Directory reattachment differs')
+                          require(identity(sh,source,False)==source_id and snapshot(sh)==source_sd,'Untouched source changed')
+                      require(source.read_bytes()==b'public untouched fixture','Untouched source bytes changed')
+                  require(not root.exists(),'Fixture cleanup failed')
+              finally:require(not free(sd),'Explicit descriptor release failed')
+              print(json.dumps({'result':'PASS_PUBLIC_FRESH_PROTECTED_BASELINE','native_machine':hex(n.value),'process_machine':hex(p.value),'fresh_file_control':hex(ss[2]),'fresh_directory_control':hex(ds[2]),'exact_reattach':True,'source_unchanged':True,'fixture_removed':True}))
+          if __name__=='__main__':main()
+          '@
+          & $python.Source -I -S -B -c $source $env:EXPECTED_MACHINE $sid
+          if ($LASTEXITCODE -ne 0) { throw 'Native fresh baseline diagnostic failed' }
