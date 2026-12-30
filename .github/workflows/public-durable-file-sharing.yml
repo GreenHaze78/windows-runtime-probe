@@ -1,0 +1,109 @@
+name: Public durable file sharing diagnostic
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            machine: '0x8664'
+          - runner: windows-11-arm
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+    steps:
+      - name: Verify native read-only observation of durable writes
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = @'
+          # Standalone public Windows API diagnostic. Synthetic bytes only.
+          import ctypes as C
+          from ctypes import wintypes as W
+          import hashlib,json,os,platform,tempfile
+          from pathlib import Path
+          k=C.WinDLL('kernel32',use_last_error=True)
+          def bind(name,restype,*args):
+              f=getattr(k,name);f.restype=restype;f.argtypes=args;return f
+          P=C.c_void_p;D=W.DWORD;H=W.HANDLE;B=W.BOOL
+          create=bind('CreateFileW',H,W.LPCWSTR,D,D,P,D,D,H)
+          close=bind('CloseHandle',B,H);current=bind('GetCurrentProcess',H)
+          machine=bind('IsWow64Process2',B,H,C.POINTER(W.USHORT),C.POINTER(W.USHORT))
+          read=bind('ReadFile',B,H,P,D,C.POINTER(D),P);write=bind('WriteFile',B,H,P,D,C.POINTER(D),P)
+          flush=bind('FlushFileBuffers',B,H);seek=bind('SetFilePointerEx',B,H,C.c_longlong,C.POINTER(C.c_longlong),D)
+          kind=bind('GetFileType',D,H)
+          class INFO(C.Structure):
+              _fields_=[('attributes',D),('creation',W.FILETIME),('access',W.FILETIME),('write',W.FILETIME),
+                        ('volume',D),('size_high',D),('size_low',D),('links',D),('index_high',D),('index_low',D)]
+          info=bind('GetFileInformationByHandle',B,H,C.POINTER(INFO))
+          INVALID=P(-1).value
+          READ=0x80000000;WRITE=0x40000000;DELETE=0x00010000;READ_CONTROL=0x00020000
+          SHARE_READ=1;SHARE_WRITE=2;SHARE_DELETE=4
+          CREATE_NEW=1;OPEN_EXISTING=3;FLAGS=0x00200000|0x80
+          def require(v,message):
+              if not v:raise RuntimeError(f'{message}; Windows status={C.get_last_error()}')
+          def opened(path,access,share,disposition):
+              h=create(str(path),access,share,None,disposition,FLAGS,None)
+              require(h not in (None,0,INVALID),'open failed');return h
+          def snapshot(h,size):
+              q=INFO()
+              require(kind(h)==1 and info(h,C.byref(q)),'ordinary disk identity unavailable')
+              require(not q.attributes&0x410 and q.links==1 and (q.size_high<<32|q.size_low)==size,'unsafe file or extent')
+              return (q.volume,q.index_high,q.index_low)
+          def denied(path,access):
+              h=create(str(path),access,SHARE_READ|SHARE_WRITE|SHARE_DELETE,None,OPEN_EXISTING,FLAGS,None)
+              error=C.get_last_error()
+              if h not in (None,0,INVALID):
+                  require(close(h),'unexpected handle close failed')
+                  raise RuntimeError('competing access unexpectedly permitted')
+              require(error==32,'expected sharing violation')
+          def main():
+              p=W.USHORT();n=W.USHORT();require(machine(current(),C.byref(p),C.byref(n)),'native architecture query')
+              expected=int(os.environ['EXPECTED_MACHINE'],16)
+              require(p.value==0 and n.value==expected,'unexpected emulated architecture')
+              # New local fixture only. No network, permissions, profile, or user data.
+              with tempfile.TemporaryDirectory(prefix='durable-sharing-',dir=os.environ['RUNNER_TEMP']) as temp:
+                  path=Path(temp)/'synthetic-records.bin';handles=[];payload=b''
+                  try:
+                      writer=opened(path,WRITE|READ_CONTROL,SHARE_READ,CREATE_NEW);handles.append(writer)
+                      first=snapshot(writer,0)
+                      observer=opened(path,READ|READ_CONTROL,SHARE_READ|SHARE_WRITE,OPEN_EXISTING);handles.append(observer)
+                      require(writer!=observer and snapshot(observer,0)==first,'observer identity mismatch')
+                      denied(path,WRITE);denied(path,DELETE)
+                      rejected=D()
+                      require(not write(observer,b'X',1,C.byref(rejected),None) and C.get_last_error()==5,'observer was not read-only')
+                      for i in range(3):
+                          record=json.dumps({'record':i,'value':'synthetic'},sort_keys=True).encode()+b'\n'
+                          count=D();require(write(writer,record,len(record),C.byref(count),None) and count.value==len(record),'short append')
+                          require(flush(writer),'durable flush failed');payload+=record
+                          require(snapshot(writer,len(payload))==snapshot(observer,len(payload))==first,'identity or extent changed')
+                          require(seek(observer,0,None,0),'observer seek failed')
+                          buf=C.create_string_buffer(len(payload));got=D()
+                          require(read(observer,buf,len(payload),C.byref(got),None) and got.value==len(payload) and buf.raw==payload,'independent exact readback failed')
+                          require(snapshot(observer,len(payload))==first and snapshot(writer,len(payload))==first,'post-read custody changed')
+                          denied(path,WRITE);denied(path,DELETE)
+                  finally:
+                      for handle in reversed(handles):require(close(handle),'exact handle closure failed')
+                  require(path.read_bytes()==payload,'final reopen mismatch')
+                  path.unlink();require(not path.exists(),'fixture removal failed')
+              print(json.dumps({'result':'PASS_PUBLIC_DURABLE_FILE_SHARING','native_machine':hex(n.value),'process_machine':hex(p.value),'python':platform.python_version(),'read_only_observer':True,'competing_write_and_delete_denied':True,'independent_flush_readbacks':3,'sha256':hashlib.sha256(payload).hexdigest(),'fixture_removed':True},sort_keys=True))
+          if __name__=='__main__':main()
+          '@
+          $path = Join-Path $env:RUNNER_TEMP ('public-file-sharing-' + [guid]::NewGuid().ToString() + '.py')
+          try {
+            [IO.File]::WriteAllText($path, $script, [Text.Encoding]::ASCII)
+            & python -I -S -B $path
+            if ($LASTEXITCODE -ne 0) { throw "Native diagnostic failed: $LASTEXITCODE" }
+          } finally {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+          }
