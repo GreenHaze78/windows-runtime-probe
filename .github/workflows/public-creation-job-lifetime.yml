@@ -1,0 +1,218 @@
+name: Public creation Job lifetime diagnostic
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            machine: '0x8664'
+          - runner: windows-11-arm
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+    steps:
+      - name: Verify exact owned fixture Job lifetime
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = @'
+          # Generic ephemeral Windows hosted-runner fixture. No application or model.
+          import ctypes as C
+          import json, os, subprocess, sys, threading, queue, time
+          import msvcrt
+          
+          P=C.c_void_p; D=C.c_uint32; B=C.c_int32; S=C.c_size_t; W=C.c_wchar_p
+          k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+          def bind(name,result,*args):
+              f=getattr(k,name); f.restype=result; f.argtypes=args; return f
+          def require(value,label):
+              if not value: raise RuntimeError(label)
+              return value
+          class SA(C.Structure):
+              _fields_=[('length',D),('descriptor',P),('inherit',B)]
+          class SI(C.Structure):
+              _fields_=[('cb',D),('reserved',W),('desktop',W),('title',W),
+                        *[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],
+                        ('show',C.c_ushort),('reserved2len',C.c_ushort),('reserved2',P),
+                        ('stdin',P),('stdout',P),('stderr',P)]
+          class SX(C.Structure):
+              _fields_=[('si',SI),('attrs',P)]
+          class PI(C.Structure):
+              _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
+          class Basic(C.Structure):
+              _fields_=[('process_time',C.c_int64),('job_time',C.c_int64),('flags',D),
+                        ('min_ws',S),('max_ws',S),('active_limit',D),('affinity',S),('priority',D),('scheduling',D)]
+          class Extended(C.Structure):
+              _fields_=[('basic',Basic),('io',C.c_uint64*6),
+                        ('process_memory',S),('job_memory',S),('peak_process',S),('peak_job',S)]
+          class Pids(C.Structure):
+              _fields_=[('assigned',D),('count',D),('pids',S*4)]
+          current=bind('GetCurrentProcess',P)
+          getpid=bind('GetProcessId',D,P)
+          get_times=bind('GetProcessTimes',B,P,*([C.POINTER(C.c_uint64)]*4))
+          def birth(h):
+              values=[C.c_uint64() for _ in range(4)]
+              require(get_times(h,*(C.byref(v) for v in values)),'process creation timestamp')
+              return values[0].value
+          machine=bind('IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))
+          close=bind('CloseHandle',B,P)
+          create_job=bind('CreateJobObjectW',P,P,W)
+          set_job=bind('SetInformationJobObject',B,P,D,P,D)
+          query=bind('QueryInformationJobObject',B,P,D,P,D,C.POINTER(D))
+          in_job=bind('IsProcessInJob',B,P,P,C.POINTER(B))
+          info=bind('GetHandleInformation',B,P,C.POINTER(D))
+          set_info=bind('SetHandleInformation',B,P,D,D)
+          pipe=bind('CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
+          init=bind('InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S))
+          update=bind('UpdateProcThreadAttribute',B,P,D,S,P,S,P,P)
+          delete=bind('DeleteProcThreadAttributeList',None,P)
+          create=bind('CreateProcessW',B,W,P,P,P,B,D,P,W,P,C.POINTER(PI))
+          resume=bind('ResumeThread',D,P)
+          wait=bind('WaitForSingleObject',D,P,D)
+          open_process=bind('OpenProcess',P,D,B,D)
+          terminate=bind('TerminateProcess',B,P,D)
+          FLAGS=0x2000|0x8|0x200   # kill-on-close, active process, job commit
+          MEM=512*1024**2
+          def native():
+              a=C.c_ushort(); b=C.c_ushort()
+              require(machine(current(),C.byref(a),C.byref(b)),'machine query')
+              require(a.value==0 and b.value==int(os.environ['EXPECTED_MACHINE'],16),'native architecture')
+          def membership(process,job):
+              yes=B()
+              require(in_job(process,job,C.byref(yes)) and yes.value,'job membership')
+          def limits(job):
+              x=Extended(); n=D()
+              require(query(job,9,C.byref(x),C.sizeof(x),C.byref(n)),'job limits query')
+              require(x.basic.flags==FLAGS and x.basic.active_limit==1 and x.job_memory==MEM,'job limits')
+          def census(job,pid):
+              x=Pids(); n=D()
+              require(query(job,3,C.byref(x),C.sizeof(x),C.byref(n)),'job census query')
+              require(x.assigned==x.count==1 and x.pids[0]==pid,'job census')
+          def readline(stream):
+              q=queue.Queue()
+              def read():
+                  try:q.put(stream.readline())
+                  except BaseException:q.put('')
+              threading.Thread(target=read,daemon=True).start()
+              value=q.get(timeout=20)
+              require(value,'missing fixture response')
+              return value
+          def child():
+              native(); membership(current(),None); limits(None)
+              print(json.dumps({'self_query':True,'pid':os.getpid()}),flush=True)
+              # Deliberately ignore stdin and all pipe EOF. Losing the owner alone
+              # cannot end this loop; the observer must see kernel retirement.
+              while True:
+                  time.sleep(60)
+          def owner(mode):
+              native()
+              job=require(create_job(None,None),'create unnamed job')
+              handles=[]; attrs=None; pi=PI()
+              try:
+                  flags=D(); require(info(job,C.byref(flags)) and not flags.value&1,'noninherited job')
+                  x=Extended(); x.basic.flags=FLAGS; x.basic.active_limit=1; x.job_memory=MEM
+                  require(set_job(job,9,C.byref(x),C.sizeof(x)),'set job limit')
+                  sec=SA(C.sizeof(SA),None,1); parent=[]; child_ends=[]
+                  for parent_read in (False,True,True):
+                      r=P(); w=P(); require(pipe(C.byref(r),C.byref(w),C.byref(sec),0),'create fixture pipe')
+                      handles.extend((r.value,w.value))
+                      p,c=(r.value,w.value) if parent_read else (w.value,r.value)
+                      require(set_info(p,1,0),'noninherited parent pipe')
+                      for h,expected in ((p,0),(c,1)):
+                          flags=D(); require(info(h,C.byref(flags)) and bool(flags.value&1)==bool(expected),'pipe inheritance')
+                      parent.append(p); child_ends.append(c)
+                  require(len(set(handles+[job]))==7,'exact distinct handles')
+                  size=S(); init(None,2,0,C.byref(size))
+                  require(0<size.value<=65536,'attribute storage')
+                  buffer=C.create_string_buffer(size.value)
+                  require(init(buffer,2,0,C.byref(size)),'attribute list'); attrs=buffer
+                  pipes=(P*3)(*child_ends); jobs=(P*1)(job)
+                  require(update(attrs,0,0x20002,pipes,C.sizeof(pipes),None,None),'only child pipe handles')
+                  require(update(attrs,0,0x2000d,jobs,C.sizeof(jobs),None,None),'creation-time job')
+                  sx=SX(); sx.si.cb=C.sizeof(SX); sx.si.flags=0x100
+                  sx.si.stdin,sx.si.stdout,sx.si.stderr=child_ends; sx.attrs=C.cast(attrs,P)
+                  cmd=C.create_unicode_buffer(subprocess.list2cmdline([sys.executable,'-I','-S','-B',os.path.abspath(__file__),'child']))
+                  require(create(sys.executable,cmd,None,None,1,0x80000|4,None,None,C.byref(sx),C.byref(pi)),'suspended creation')
+                  delete(attrs); attrs=None
+                  for h in child_ends:
+                      require(close(h),'close child pipe in owner'); handles.remove(h)
+                  membership(pi.process,job); limits(job); census(job,pi.pid)
+                  require(wait(pi.process,0)==258,'child alive before resume')
+                  if mode=='running':
+                      require(resume(pi.thread)==1,'resume once')
+                      stream=os.fdopen(msvcrt.open_osfhandle(parent[1],os.O_RDONLY|os.O_BINARY),'rb')
+                      handles.remove(parent[1])
+                      response=json.loads(readline(stream))
+                      require(response=={'self_query':True,'pid':pi.pid},'child self-query evidence')
+                      membership(pi.process,job); census(job,pi.pid)
+                  print(json.dumps({'pid':pi.pid,'birth':birth(pi.process),'pre_resume_member':True,'self_query':mode=='running'}),flush=True)
+                  require(sys.stdin.read(1)=='x','unexpected owner input')
+              finally:
+                  # Normally observer terminates this exact owner; OS closes sole Job handle.
+                  if attrs is not None: delete(attrs)
+                  require(close(job),'close job')
+                  if pi.process:
+                      require(wait(pi.process,10000)==0,'fixture process retirement')
+                      require(close(pi.process),'close process')
+                  if pi.thread: require(close(pi.thread),'close thread')
+                  for h in handles: require(close(h),'close pipe')
+          def observer(mode):
+              proc=subprocess.Popen([sys.executable,'-I','-S','-B',os.path.abspath(__file__),'owner',mode],
+                                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=None,text=True)
+              h=None; verified=False
+              try:
+                  result=json.loads(readline(proc.stdout))
+                  require(result['pre_resume_member'] is True and result['self_query']==(mode=='running'),'owner proof')
+                  # Retain the reported exact process; terminate access is reserved for failure cleanup.
+                  h=require(open_process(0x100000|0x1000|0x1,0,result['pid']),'retain process observation handle')
+                  require(getpid(h)==result['pid'] and birth(h)==result['birth'] and wait(h,0)==258 and proc.poll() is None,'exact live child and owner')
+                  verified=True
+                  proc.kill(); proc.wait(timeout=10)
+                  require(wait(h,10000)==0,'child exits on sole Job owner loss')
+                  return {'mode':mode,'owner_terminated':True,'child_signalled':True,'self_query':result['self_query']}
+              finally:
+                  if proc.poll() is None:
+                      proc.kill(); proc.wait(timeout=10)
+                  if h:
+                      retired=wait(h,10000)==0
+                      try:
+                          if not retired and verified:
+                              # Failure-only cleanup of our exact retained process.
+                              # This must never convert a failed observation into PASS.
+                              require(terminate(h,1),'failed fixture emergency cleanup')
+                              require(wait(h,10000)==0,'failed fixture cleanup unconfirmed')
+                      finally:
+                          require(close(h),'observer handle closed')
+                      require(retired,'owned fixture retirement not confirmed before emergency cleanup')
+                  proc.stdin.close(); proc.stdout.close()
+          if __name__=='__main__':
+              if sys.argv[1:]==['child']: child()
+              elif len(sys.argv)==3 and sys.argv[1]=='owner' and sys.argv[2] in ('suspended','running'): owner(sys.argv[2])
+              elif len(sys.argv)==1:
+                  native()
+                  results=[observer(mode) for mode in ('suspended','running')]
+                  print(json.dumps({'native':os.environ['EXPECTED_MACHINE'],'python':sys.version.split()[0],'cases':results}))
+                  print('PASS_PUBLIC_CREATION_JOB_LIFETIME')
+              else: raise RuntimeError('unexpected arguments')
+          '@
+          $fixture = Join-Path $env:RUNNER_TEMP ('job-lifetime-' + [guid]::NewGuid().ToString('N') + '.py')
+          try {
+            [IO.File]::WriteAllText($fixture, $script, [Text.UTF8Encoding]::new($false))
+            & python -I -S -B $fixture
+            if ($LASTEXITCODE -ne 0) { throw "Fixture failed: $LASTEXITCODE" }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -ErrorAction Stop }
+          }
+          if (Test-Path -LiteralPath $fixture) { throw 'Fixture removal unconfirmed' }
+          Write-Output 'PASS_PUBLIC_CREATION_JOB_FIXTURE_REMOVAL'
