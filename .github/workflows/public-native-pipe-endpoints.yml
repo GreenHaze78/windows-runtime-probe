@@ -1,0 +1,325 @@
+name: Public native pipe endpoint and shutdown diagnostic
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            machine: '0x8664'
+          - runner: windows-11-arm
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+    steps:
+      - name: Verify public native pipe ownership and blocked shutdown
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP ('public-pipe-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+          $file = Join-Path $dir 'public_native_pipe.py'
+          $script = @'
+          """Public synthetic Windows inherited-pipe and retirement diagnostic; no app data."""
+          import ctypes as C, os, sys, json, time, subprocess, secrets
+          from ctypes import wintypes as W
+          from pathlib import Path
+          P=C.c_void_p; D=C.c_uint32; B=C.c_int32; S=C.c_size_t; U=C.c_ushort
+          k=C.WinDLL('kernel32',use_last_error=True)
+          def bind(n,r,*a):
+              f=getattr(k,n); f.restype=r; f.argtypes=a; return f
+          class Inconclusive(RuntimeError): pass
+          class Failed(RuntimeError): pass
+          def need(v,label):
+              if not v: raise Failed(label)
+          def ok(v,label):
+              if not v: raise Inconclusive(f'{label}; winerror={C.get_last_error()}')
+              return v
+          def emit(case,result,**fields):
+              print(json.dumps(dict(case=case,result=result,**fields),sort_keys=True),flush=True)
+          
+          class SA(C.Structure): _fields_=[('length',D),('descriptor',P),('inherit',B)]
+          class SI(C.Structure):
+              _fields_=[('cb',D),('reserved',W.LPWSTR),('desktop',W.LPWSTR),('title',W.LPWSTR),
+                      *[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],
+                      ('show',U),('reserved2len',U),('reserved2',P),('stdin',P),('stdout',P),('stderr',P)]
+          class SIEX(C.Structure): _fields_=[('si',SI),('attributes',P)]
+          class PI(C.Structure): _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
+          class BASIC(C.Structure):
+              _fields_=[('process_time',C.c_int64),('job_time',C.c_int64),('flags',D),
+                          ('min_ws',S),('max_ws',S),('active_limit',D),('affinity',S),('priority',D),('scheduling',D)]
+          class LIMIT(C.Structure):
+              _fields_=[('basic',BASIC),('io',C.c_uint64*6),('processmem',S),('jobmem',S),('peakprocessmem',S),('peakjobmem',S)]
+          class ACCOUNTING(C.Structure):
+              _fields_=[('times',C.c_int64*4),('faults',D),('total',D),('active',D),('terminated',D)]
+          class LIST(C.Structure): _fields_=[('assigned',D),('listed',D),('pids',S*8)]
+          wait=bind('WaitForSingleObject',D,P,D)
+          close=bind('CloseHandle',B,P)
+          current=bind('GetCurrentProcess',P)
+          getpid=bind('GetProcessId',D,P)
+          machine=bind('IsWow64Process2',B,P,C.POINTER(U),C.POINTER(U))
+          times=bind('GetProcessTimes',B,P,*([C.POINTER(W.FILETIME)]*4))
+          image=bind('QueryFullProcessImageNameW',B,P,D,W.LPWSTR,C.POINTER(D))
+          flags=bind('GetHandleInformation',B,P,C.POINTER(D))
+          kind=bind('GetFileType',D,P)
+          peek=bind('PeekNamedPipe',B,P,P,D,C.POINTER(D),C.POINTER(D),C.POINTER(D))
+          read=bind('ReadFile',B,P,P,D,C.POINTER(D),P)
+          write=bind('WriteFile',B,P,P,D,C.POINTER(D),P)
+          __query=bind('QueryInformationJobObject',B,P,C.c_int,P,D,P)
+          term=bind('TerminateJobObject',B,P,D)
+          
+          def identity(h):
+              c,e,kt,ut=(W.FILETIME() for _ in range(4));ok(times(h,C.byref(c),C.byref(e),C.byref(kt),C.byref(ut)),'creation time')
+              p,n=U(),U();ok(machine(h,C.byref(p),C.byref(n)),'architecture')
+              buf=C.create_unicode_buffer(32768);size=D(len(buf))
+              ok(image(h,0,buf,C.byref(size)),'image name')
+              need(0<size.value<len(buf) and size.value==len(buf.value),'image extent')
+              pid=getpid(h);ok(pid,'process ID')
+              return dict(pid=pid,creation=c.dwLowDateTime|(c.dwHighDateTime<<32),image=buf.value,
+                          process_machine=p.value,native_machine=n.value)
+          
+          def child():
+              # Exact standard handles passed as numbers solely to check inheritance;
+              # independent parent reads the same process identity via retained handle.
+              handles=[int(x) for x in sys.argv[2:5]]
+              getstd=bind('GetStdHandle',P,D)
+              observed=[getstd(n&0xffffffff) for n in (-10,-11,-12)]
+              need(observed==handles and len(set(observed))==3,'exact inherited stdio')
+              for h in observed:
+                  v=D();ok(flags(h,C.byref(v)),'child flags')
+                  need(kind(h)==3 and v.value&1,'child pipe type/inheritance')
+              token=sys.stdin.buffer.readline(129)
+              need(len(token)==33 and token.endswith(b'\n'),'bounded challenge')
+              joined=dict(identity(current()),handles=observed,challenge=token[:-1].decode('ascii'))
+              sys.stdout.buffer.write((json.dumps(joined,sort_keys=True)+'\n').encode('utf-8'));sys.stdout.buffer.flush()
+              # Wait for true input EOF, not a timer. The leak case must remain alive.
+              need(sys.stdin.buffer.read(1)==b'','expected input EOF')
+              sys.stdout.buffer.write(b'EOF_RECEIVED\n');sys.stdout.buffer.flush()
+          
+          def availability(h):
+              avail=D()
+              if peek(h,None,0,None,C.byref(avail),None):return avail.value
+              err=C.get_last_error()
+              if err==109:return None  # ERROR_BROKEN_PIPE; not any failure
+              raise Inconclusive(f'PeekNamedPipe winerror={err}')
+          def line(h,limit=4096,timeout=10):
+              data=bytearray();deadline=time.monotonic()+timeout
+              while time.monotonic()<deadline:
+                  n=availability(h)
+                  if n is None:raise Failed('EOF before complete expected line')
+                  if n:
+                      # Read at most one available byte: no blocked reader thread.
+                      b=C.create_string_buffer(1);got=D()
+                      ok(read(h,b,1,C.byref(got),None),'bounded ReadFile')
+                      need(got.value==1,'partial read');data.extend(b.raw)
+                      need(len(data)<=limit,'oversized output')
+                      if data.endswith(b'\n'):return bytes(data)
+                  else:time.sleep(.01)
+              raise Inconclusive('bounded pipe read timed out')
+          def eof(h,timeout=5):
+              deadline=time.monotonic()+timeout
+              while time.monotonic()<deadline:
+                  n=availability(h)
+                  if n is None:
+                      # Peek is an observation, not proof of the documented ReadFile EOF.
+                      # With no writers in this fixed fixture, confirm actual broken pipe.
+                      b=C.create_string_buffer(1);got=D()
+                      success=read(h,b,1,C.byref(got),None);err=C.get_last_error()
+                      if not success and err==109 and got.value==0:return
+                      if not success:raise Inconclusive(f'EOF ReadFile winerror={err}')
+                      raise Failed('ReadFile did not confirm broken pipe')
+                  if n:raise Failed('unexpected trailing pipe output')
+                  time.sleep(.01)
+              raise Inconclusive('EOF not independently observed')
+          def census_zero(job):
+              deadline=time.monotonic()+5
+              while time.monotonic()<deadline:
+                  a=ACCOUNTING();ids=LIST();b=ACCOUNTING()
+                  for cls,obj in ((1,a),(3,ids),(1,b)):
+                      ok(__query(job,cls,C.byref(obj),C.sizeof(obj),None),'exact Job accounting')
+                  if a.active==b.active==ids.assigned==ids.listed==0:return
+                  time.sleep(.05)
+              raise Inconclusive('Job accounting/list did not establish zero')
+          def wait_signalled(h,ms):
+              result=wait(h,ms)
+              if result==0:return
+              raise Inconclusive(f'process signal not confirmed, wait={result}')
+          
+          def run_case(leak):
+              # No name, no ACLs, no files besides this temporary public script.
+              # Use exact creation-time Job and inherited child handles; no post-create assignment.
+              handles=set();attempted=set();job=None;pi=PI();attrs=None;initialized=False
+              created=False;cleanup_errors=[];case='leaked-pipe-blocked-shutdown' if leak else 'normal-EOF'
+              ready=None;error=None;result_fields={}
+              def own(h):
+                  need(type(h) is int and h>0 and h not in handles,'distinct new handle')
+                  handles.add(h);return h
+              def release(h):
+                  if h not in handles:return
+                  if h in attempted:raise Inconclusive('ambiguous close; not retrying handle')
+                  attempted.add(h);ok(close(h),'close exact handle');handles.remove(h)
+              try:
+                  job=own(ok(bind('CreateJobObjectW',P,P,W.LPCWSTR)(None,None),'create Job'))
+                  lim=LIMIT();lim.basic.flags=0x2000|0x8|0x200;lim.basic.active_limit=2;lim.jobmem=7*1024**3
+                  ok(bind('SetInformationJobObject',B,P,C.c_int,P,D)(job,9,C.byref(lim),C.sizeof(lim)),'set exact Job limits')
+                  got=LIMIT();ok(__query(job,9,C.byref(got),C.sizeof(got),None),'read Job limits')
+                  need(got.basic.flags==lim.basic.flags and got.basic.active_limit==2 and got.jobmem==lim.jobmem,'Job limits differ')
+                  create_pipe=bind('CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
+                  setflags=bind('SetHandleInformation',B,P,D,D);sec=SA(C.sizeof(SA),None,True)
+                  parent=[];childends=[]
+                  for parent_reads in (False,True,True):
+                      r=P();w=P()
+                      ok(create_pipe(C.byref(r),C.byref(w),C.byref(sec),0),'create distinct anonymous pipe')
+                      own(r.value);own(w.value)
+                      a,b=(r.value,w.value) if parent_reads else (w.value,r.value)
+                      ok(setflags(a,1,0),'clear parent inheritance')
+                      for h,inheritable in ((a,False),(b,True)):
+                          f=D();ok(flags(h,C.byref(f)),'pipe flags');need(kind(h)==3 and bool(f.value&1)==inheritable,'pipe topology')
+                      parent.append(a);childends.append(b)
+                  f=D();ok(flags(job,C.byref(f)),'Job flags');need(not f.value&1,'owning Job inherited')
+                  # Deliberately retain non-inherited duplicates of the input and output
+                  # write ends. Not admitted into the child; used to prove EOF is not
+                  # a retirement signal and blocked input cannot exit on own EOF.
+                  input_leak=output_leak=None
+                  if leak:
+                      duplicate=bind('DuplicateHandle',B,P,P,P,C.POINTER(P),D,B,D)
+                      leaks=[]
+                      for h in (parent[0],childends[1]):
+                          cell=P();ok(duplicate(current(),h,current(),C.byref(cell),0,False,2),'duplicate intentional noninherited pipe end')
+                          leaks.append(own(cell.value));f=D();ok(flags(cell.value,C.byref(f)),'duplicate flags')
+                          need(not f.value&1 and kind(cell.value)==3,'duplicate topology')
+                      input_leak,output_leak=leaks
+                  initialize=bind('InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S))
+                  update=bind('UpdateProcThreadAttribute',B,P,D,S,P,S,P,P)
+                  delete=bind('DeleteProcThreadAttributeList',None,P)
+                  size=S();initialize(None,2,0,C.byref(size));need(0<size.value<=65536,'attribute storage bound')
+                  attrs=C.create_string_buffer(size.value)
+                  ok(initialize(attrs,2,0,C.byref(size)),'initialize attributes');initialized=True
+                  ends=(P*3)(*childends);jobs=(P*1)(job)
+                  ok(update(attrs,0,0x20002,ends,C.sizeof(ends),None,None),'exact HANDLE_LIST')
+                  ok(update(attrs,0,0x2000d,jobs,C.sizeof(jobs),None,None),'exact JOB_LIST')
+                  si=SIEX();si.si.cb=C.sizeof(SIEX);si.si.flags=0x100
+                  si.si.stdin,si.si.stdout,si.si.stderr=childends;si.attributes=C.cast(attrs,P)
+                  cmd=C.create_unicode_buffer(subprocess.list2cmdline([sys.executable,'-I','-S','-B',str(Path(__file__).resolve()),'child',*map(str,childends)]))
+                  create=bind('CreateProcessW',B,W.LPCWSTR,W.LPWSTR,P,P,B,D,P,W.LPCWSTR,P,C.POINTER(PI))
+                  ok(create(sys.executable,cmd,None,None,True,4|8|0x80000,None,str(Path(__file__).resolve().parent),C.byref(si),C.byref(pi)),'create suspended exact child')
+                  own(pi.process);own(pi.thread);created=True
+                  for h in childends:release(h)
+                  delete(attrs);initialized=False
+                  member=B();ok(bind('IsProcessInJob',B,P,P,C.POINTER(B))(pi.process,job,C.byref(member)),'actual child membership')
+                  need(member.value==1,'child outside exact Job')
+                  a=ACCOUNTING();ids=LIST()
+                  ok(__query(job,1,C.byref(a),C.sizeof(a),None),'suspended accounting')
+                  ok(__query(job,3,C.byref(ids),C.sizeof(ids),None),'suspended census')
+                  need(a.active==ids.assigned==ids.listed==1 and ids.pids[0]==pi.pid,'suspended membership differs')
+                  wstatus=wait(pi.process,0)
+                  if wstatus==0:raise Failed('child not suspended/live')
+                  if wstatus!=258:raise Inconclusive(f'suspended wait={wstatus}')
+                  observed=identity(pi.process)
+                  expect=int(os.environ['EXPECTED_MACHINE'],16)
+                  need(observed['pid']==pi.pid and observed['process_machine']==0 and observed['native_machine']==expect and Path(observed['image'])==Path(sys.executable),'foreground identity differs')
+                  resume=bind('ResumeThread',D,P)
+                  resume_count=resume(pi.thread)
+                  if resume_count==0xffffffff:raise Inconclusive(f'ResumeThread winerror={C.get_last_error()}')
+                  need(resume_count==1,'resume count differs')
+                  nonce=secrets.token_hex(16);raw=(nonce+'\n').encode('ascii');sent=D()
+                  ok(write(parent[0],raw,len(raw),C.byref(sent),None),'write bounded challenge')
+                  need(sent.value==len(raw),'short challenge')
+                  reply=json.loads(line(parent[1]))
+                  need(reply==dict(observed,handles=childends,challenge=nonce),'child process/pipe challenge differs')
+                  need(identity(pi.process)==observed,'retained foreground process changed')
+                  wstatus=wait(pi.process,0)
+                  if wstatus==0:raise Failed('child exited before input EOF')
+                  if wstatus!=258:raise Inconclusive(f'live process wait={wstatus}')
+                  ready=True
+                  release(parent[0])
+                  if leak:
+                      # A known live process blocked on stdin despite original writer
+                      # closure, and no stdout EOF while the deliberate duplicate lives.
+                      status=wait(pi.process,500)
+                      if status==0:raise Failed('blocked child exited despite retained input writer')
+                      if status!=258:raise Inconclusive(f'blocked child wait={status}')
+                      need(availability(parent[1])==0,'unexpected output or EOF during known leak')
+                      ok(term(job,74),'stop exact Job while child blocked')
+                      wait_signalled(pi.process,10000);census_zero(job)
+                      code=D();ok(bind('GetExitCodeProcess',B,P,C.POINTER(D))(pi.process,C.byref(code)),'child terminated exit')
+                      need(code.value==74,'unexpected forced termination status')
+                      # Process signalled and Job zero must NOT be treated as completed
+                      # pipes while the output writer still exists.
+                      need(availability(parent[1])==0,'deliberate output leak did not suppress EOF')
+                      release(input_leak);release(output_leak)
+                      eof(parent[1]);eof(parent[2])
+                      result_fields=dict(blocked_live=True,job_terminated=True,output_eof_delayed=True)
+                  else:
+                      need(line(parent[1])==b'EOF_RECEIVED\n','ordinary EOF marker differs')
+                      wait_signalled(pi.process,10000);census_zero(job)
+                      code=D();ok(bind('GetExitCodeProcess',B,P,C.POINTER(D))(pi.process,C.byref(code)),'child exit status')
+                      need(code.value==0,'normal child exit not zero')
+                      eof(parent[1]);eof(parent[2]);result_fields=dict(normal_eof=True)
+                  result_fields.update(exact_process=True,exact_stdio=True,job_zero=True,
+                                       process_signalled=True,pipe_eof=True,native_machine=hex(expect))
+              except BaseException as exc:error=exc
+              finally:
+                  # No success from cleanup fallback. Exact owned Job first; if a
+                  # process was created, require its handle signalled before release.
+                  if not created and (pi.process or pi.thread):
+                      cleanup_errors.append('uncertain CreateProcess output; no unproved process-handle operation')
+                  if created and wait(pi.process,0)!=0:
+                      try:
+                          ok(term(job,75),'cleanup exact Job');wait_signalled(pi.process,10000)
+                      except BaseException as exc:
+                          cleanup_errors.append(str(exc))
+                          # Failure cannot pass. Try sole-owning Job close before one
+                          # final bounded wait on the already retained process.
+                          try:release(job);wait_signalled(pi.process,10000)
+                          except BaseException as further:cleanup_errors.append(str(further))
+                  if initialized:
+                      try:delete(attrs)
+                      except BaseException as exc:cleanup_errors.append(str(exc))
+                  for h in sorted(handles,key=lambda h:2 if h==pi.process else 1 if h==pi.thread else 0):
+                      if h==job:continue
+                      if created and h in (pi.process,pi.thread) and wait(pi.process,0)!=0:
+                          cleanup_errors.append('process not signalled; retained exact process/thread handle');continue
+                      try:release(h)
+                      except BaseException as exc:cleanup_errors.append(str(exc))
+                  if job in handles:
+                      try:release(job)
+                      except BaseException as exc:cleanup_errors.append(str(exc))
+                  if cleanup_errors or handles:
+                      emit(case,'INCONCLUSIVE',reason='cleanup not confirmed',errors=cleanup_errors)
+                      return False
+              if error is not None:
+                  emit(case,'FAIL' if isinstance(error,Failed) else 'INCONCLUSIVE',reason=str(error),ready=ready)
+                  return False
+              emit(case,'PASS',**result_fields,handles_closed=True);return True
+          
+          if __name__=='__main__':
+              if len(sys.argv)==5 and sys.argv[1]=='child':child();raise SystemExit(0)
+              if len(sys.argv)!=1:raise SystemExit(2)
+              base=identity(current());expected=int(os.environ['EXPECTED_MACHINE'],16)
+              need(base['process_machine']==0 and base['native_machine']==expected,'runner not native expected lane')
+              result=[run_case(False),run_case(True)]
+              emit('scope','NOT RUN',items=['guardian/controller simultaneous loss','interrupted kernel process creation','temporary ACL restoration','profile removal','AppContainer child creation prohibition','private application integration'])
+              if all(result):print('PASS_PUBLIC_NATIVE_PIPE_ENDPOINTS_AND_SHUTDOWN',flush=True)
+              raise SystemExit(0 if all(result) else 1)
+          '@
+          try {
+            [IO.File]::WriteAllText($file, $script, (New-Object System.Text.UTF8Encoding($false)))
+            python -I -S -B $file
+            if ($LASTEXITCODE -ne 0) { throw "Diagnostic did not pass: $LASTEXITCODE" }
+          } finally {
+            Remove-Item -LiteralPath $file -ErrorAction Stop
+            Remove-Item -LiteralPath $dir -ErrorAction Stop
+            if (Test-Path -LiteralPath $dir) { throw 'Fixture cleanup unconfirmed' }
+          }
+          Write-Output 'PASS_PUBLIC_PIPE_FIXTURE_REMOVAL'
