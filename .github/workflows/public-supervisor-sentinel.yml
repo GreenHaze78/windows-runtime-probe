@@ -1,0 +1,420 @@
+name: Public supervisor loss and sentinel corroboration
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            machine: '0x8664'
+          - runner: windows-11-arm
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+    steps:
+      - name: Verify exact supervisor loss and sentinel evidence
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = @'
+          # Generic ephemeral Windows hosted-runner fixture. No application or model.
+          import ctypes as C
+          import json, os, subprocess, sys, threading, queue, time
+          import msvcrt
+          
+          P=C.c_void_p; D=C.c_uint32; B=C.c_int32; S=C.c_size_t; W=C.c_wchar_p
+          k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+          def bind(name,result,*args):
+              f=getattr(k,name); f.restype=result; f.argtypes=args; return f
+          def require(value,label):
+              if not value: raise RuntimeError(label)
+              return value
+          class SA(C.Structure):
+              _fields_=[('length',D),('descriptor',P),('inherit',B)]
+          class SI(C.Structure):
+              _fields_=[('cb',D),('reserved',W),('desktop',W),('title',W),
+                        *[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],
+                        ('show',C.c_ushort),('reserved2len',C.c_ushort),('reserved2',P),
+                        ('stdin',P),('stdout',P),('stderr',P)]
+          class SX(C.Structure):
+              _fields_=[('si',SI),('attrs',P)]
+          class PI(C.Structure):
+              _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
+          class Basic(C.Structure):
+              _fields_=[('process_time',C.c_int64),('job_time',C.c_int64),('flags',D),
+                        ('min_ws',S),('max_ws',S),('active_limit',D),('affinity',S),('priority',D),('scheduling',D)]
+          class Extended(C.Structure):
+              _fields_=[('basic',Basic),('io',C.c_uint64*6),
+                        ('process_memory',S),('job_memory',S),('peak_process',S),('peak_job',S)]
+          class Pids(C.Structure):
+              _fields_=[('assigned',D),('count',D),('pids',S*4)]
+          current=bind('GetCurrentProcess',P)
+          getpid=bind('GetProcessId',D,P)
+          get_times=bind('GetProcessTimes',B,P,*([C.POINTER(C.c_uint64)]*4))
+          def birth(h):
+              values=[C.c_uint64() for _ in range(4)]
+              require(get_times(h,*(C.byref(v) for v in values)),'process creation timestamp')
+              return values[0].value
+          machine=bind('IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))
+          close=bind('CloseHandle',B,P)
+          create_job=bind('CreateJobObjectW',P,P,W)
+          set_job=bind('SetInformationJobObject',B,P,D,P,D)
+          query=bind('QueryInformationJobObject',B,P,D,P,D,C.POINTER(D))
+          in_job=bind('IsProcessInJob',B,P,P,C.POINTER(B))
+          info=bind('GetHandleInformation',B,P,C.POINTER(D))
+          set_info=bind('SetHandleInformation',B,P,D,D)
+          pipe=bind('CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
+          init=bind('InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S))
+          update=bind('UpdateProcThreadAttribute',B,P,D,S,P,S,P,P)
+          delete=bind('DeleteProcThreadAttributeList',None,P)
+          create=bind('CreateProcessW',B,W,P,P,P,B,D,P,W,P,C.POINTER(PI))
+          resume=bind('ResumeThread',D,P)
+          wait=bind('WaitForSingleObject',D,P,D)
+          open_process=bind('OpenProcess',P,D,B,D)
+          terminate=bind('TerminateProcess',B,P,D)
+          FLAGS=0x2000|0x8|0x200   # kill-on-close, active process, job commit
+          MEM=512*1024**2
+          def native():
+              a=C.c_ushort(); b=C.c_ushort()
+              require(machine(current(),C.byref(a),C.byref(b)),'machine query')
+              require(a.value==0 and b.value==int(os.environ['EXPECTED_MACHINE'],16),'native architecture')
+          def membership(process,job):
+              yes=B()
+              require(in_job(process,job,C.byref(yes)) and yes.value,'job membership')
+          def limits(job,active=2):
+              x=Extended(); n=D()
+              require(query(job,9,C.byref(x),C.sizeof(x),C.byref(n)),'job limits query')
+              require(x.basic.flags==FLAGS and x.basic.active_limit==active and x.job_memory==MEM,'job limits')
+          def census(job,pids):
+              x=Pids(); n=D()
+              require(query(job,3,C.byref(x),C.sizeof(x),C.byref(n)),'job census query')
+              require(x.assigned==x.count==len(pids) and set(x.pids[:x.count])==set(pids),'job census')
+          def readline(stream):
+              q=queue.Queue()
+              def read():
+                  try:q.put(stream.readline())
+                  except BaseException:q.put('')
+              threading.Thread(target=read,daemon=True).start()
+              value=q.get(timeout=20)
+              require(value,'missing fixture response')
+              return value
+          
+          # Extension of previously qualified generic pipe and JOB_LIST fixture.
+          # Only the observer's own anonymous pipes, processes and Job are touched.
+          # No profiles, ACLs, journals, private binaries, ETW or privileges.
+          peek=bind('PeekNamedPipe',B,P,P,D,C.POINTER(D),C.POINTER(D),C.POINTER(D))
+          read_file=bind('ReadFile',B,P,P,D,C.POINTER(D),P)
+          write_file=bind('WriteFile',B,P,P,D,C.POINTER(D),P)
+          file_type=bind('GetFileType',D,P)
+          BROKEN_PIPE=109
+          PROCESS_RIGHTS=0x100000|0x1000|0x1
+          get_exit_code=bind('GetExitCodeProcess',B,P,C.POINTER(D))
+          CONTROLLER_INTENTIONAL_EXIT=0x53434f4e
+          GUARDIAN_INTENTIONAL_EXIT=0x53475541
+          class Inconclusive(RuntimeError):pass
+          
+          def controlled_termination(h,ref,code):
+              # Acceptance path: the exact supervisor must still be live and the
+              # explicit termination request itself must succeed. Already signalled,
+              # denied, or a concurrent unexpected exit cannot be accepted.
+              if code not in (CONTROLLER_INTENTIONAL_EXIT,GUARDIAN_INTENTIONAL_EXIT) or not verified_ref(h,ref) or wait(h,0)!=258:
+                  raise Inconclusive('exact live supervisor unavailable before intentional termination')
+              if not terminate(h,code):
+                  raise Inconclusive('explicit exact supervisor termination request failed')
+          
+          def intentional_exit(h,ref,code):
+              got=D()
+              if (code not in (CONTROLLER_INTENTIONAL_EXIT,GUARDIAN_INTENTIONAL_EXIT) or wait(h,10000)!=0 or
+                      not verified_ref(h,ref) or not get_exit_code(h,C.byref(got)) or got.value!=code):
+                  raise Inconclusive('intentional exact supervisor exit unconfirmed')
+              return got.value
+          
+          def exact_ref(h):
+              return {'pid':int(getpid(h)), 'birth':birth(h)}
+          def verified_ref(h,ref):
+              return type(ref) is dict and set(ref)=={'pid','birth'} and all(type(v) is int and v>0 for v in ref.values()) and exact_ref(h)==ref
+          def retain(ref):
+              require(type(ref) is dict and set(ref)=={'pid','birth'} and all(type(v) is int and v>0 for v in ref.values()),'bounded process identity')
+              h=require(open_process(PROCESS_RIGHTS,0,ref['pid']),'retain exact process')
+              try:
+                  require(verified_ref(h,ref),'process identity differs')
+                  return h
+              except BaseException:
+                  require(close(h),'close mismatched observer handle');raise
+          def signal_termination(h,code):
+              status=wait(h,0)
+              require(status in (0,258),'process wait failed')
+              if status==258 and not terminate(h,code):
+                  # Concurrent Job teardown may win; a failed request is not proof.
+                  require(wait(h,1000)==0,'exact process termination request unconfirmed')
+          def retire_exact(h,code):
+              signal_termination(h,code)
+              require(wait(h,10000)==0,'exact fixture process retirement unconfirmed')
+          def pipe_pair():
+              sec=SA(C.sizeof(SA),None,1);r=P();w=P()
+              require(pipe(C.byref(r),C.byref(w),C.byref(sec),0),'create fixture sentinel')
+              require(r.value and w.value and r.value!=w.value,'distinct sentinel handles')
+              require(set_info(r.value,1,0),'sentinel reader noninherited')
+              return r.value,w.value
+          def verify_writer(h):
+              flags=D()
+              require(h and file_type(h)==3 and info(h,C.byref(flags)) and flags.value&1,'exact inheritable sentinel writer')
+          def mark(h,letter):
+              verify_writer(h);n=D();buf=C.create_string_buffer(letter)
+              require(write_file(h,buf,1,C.byref(n),None) and n.value==1,'sentinel challenge')
+          def read_sentinel(h,seen,seconds,expected_eof):
+              # No blocking ReadFile unless Peek says at least one byte is available.
+              # ERROR_BROKEN_PIPE is explicit EOF; timeout or no data is never EOF.
+              end=time.monotonic()+seconds
+              while time.monotonic()<end:
+                  avail=D()
+                  if not peek(h,None,0,None,C.byref(avail),None):
+                      require(C.get_last_error()==BROKEN_PIPE,'unexpected pipe status')
+                      b=C.create_string_buffer(1);got=D()
+                      require(not read_file(h,b,1,C.byref(got),None) and
+                              C.get_last_error()==BROKEN_PIPE and got.value==0,'actual sentinel EOF unconfirmed')
+                      return True
+                  if avail.value:
+                      require(avail.value<=16 and len(seen)+avail.value<=16,'unexpected sentinel output')
+                      b=C.create_string_buffer(avail.value);got=D()
+                      require(read_file(h,b,avail.value,C.byref(got),None) and 0<got.value<=avail.value,'sentinel read')
+                      seen.extend(b.raw[:got.value])
+                  elif not expected_eof:return False
+                  else:time.sleep(.025)
+              return False
+          
+          def classify(identity_complete,states,eof):
+              """Generic evidence policy only, not production recovery authorization.
+              An exact known live process is a negative result even if EOF is observed.
+              Missing identities, unreliable waits, or non-EOF cannot be positive.
+              """
+              if any(type(s) is int and s==258 for s in states):return 'FAIL'
+              if identity_complete is not True or not states or any(type(s) is not int or s!=0 for s in states) or eof is not True:
+                  return 'INCONCLUSIVE'
+              return 'PASS'
+          
+          def spawn(role,writer=None,extra=()):
+              startup=subprocess.STARTUPINFO()
+              if writer is not None:
+                  verify_writer(writer)
+                  startup.lpAttributeList={'handle_list':[writer]}
+              return subprocess.Popen([sys.executable,'-I','-S','-B',os.path.abspath(__file__),role,*extra,
+                                       *([] if writer is None else [str(writer)])],
+                                      stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=None,
+                                      startupinfo=startup,close_fds=True,text=True,buffersize=1)
+          
+          def worker(writer=None,contained=True):
+              native()
+              if contained:
+                  membership(current(),None);limits(None,2)
+              if writer is not None:mark(writer,b'W')
+              print(json.dumps({'worker':exact_ref(current()),'contained':contained}),flush=True)
+              # Ignore all stdio EOF and parent death; only kernel retirement or
+              # explicit failure-only cleanup ends this fixture.
+              while True:time.sleep(60)
+          
+          def controller(writer):
+              native();membership(current(),None);limits(None,2);mark(writer,b'C')
+              child=spawn('worker',writer)
+              # Process handles are kept only inside this controller; no Job handle is
+              # passed to child or outer observer. The actual worker remains in Job.
+              report=json.loads(readline(child.stdout))
+              require(report['contained'] is True and report['worker']['pid']==child.pid,'worker report identity')
+              print(json.dumps({'controller':exact_ref(current()),'worker':report['worker']}),flush=True)
+              while True:time.sleep(60)
+          
+          def guardian(mode,writer):
+              native();mark(writer,b'G')
+              job=require(create_job(None,None),'create unnamed fixture Job')
+              handles=[];attrs=None;pi=PI();child_reader=None
+              try:
+                  flags=D();require(info(job,C.byref(flags)) and not flags.value&1,'noninherited Job')
+                  x=Extended();x.basic.flags=FLAGS;x.basic.active_limit=2;x.job_memory=MEM
+                  require(set_job(job,9,C.byref(x),C.sizeof(x)),'set outer Job')
+                  limits(job,2)
+                  sec=SA(C.sizeof(SA),None,1);parent=[];child_ends=[]
+                  for parent_read in (False,True,True):
+                      r=P();w=P();require(pipe(C.byref(r),C.byref(w),C.byref(sec),0),'create fixture pipe')
+                      handles.extend((r.value,w.value))
+                      p,c=(r.value,w.value) if parent_read else (w.value,r.value)
+                      require(set_info(p,1,0),'noninherited parent pipe')
+                      for h,expected in ((p,0),(c,1)):
+                          flags=D();require(info(h,C.byref(flags)) and bool(flags.value&1)==bool(expected),'pipe inheritance')
+                      parent.append(p);child_ends.append(c)
+                  require(len(set(handles+[job,writer]))==8,'exact distinct handles')
+                  size=S();init(None,2,0,C.byref(size));require(0<size.value<=65536,'attribute extent')
+                  buf=C.create_string_buffer(size.value);require(init(buf,2,0,C.byref(size)),'attribute list');attrs=buf
+                  ends=(P*4)(*child_ends,writer);jobs=(P*1)(job)
+                  require(update(attrs,0,0x20002,ends,C.sizeof(ends),None,None),'exact stdio plus sentinel inheritance')
+                  require(update(attrs,0,0x2000d,jobs,C.sizeof(jobs),None,None),'creation-time Job association')
+                  sx=SX();sx.si.cb=C.sizeof(SX);sx.si.flags=0x100
+                  sx.si.stdin,sx.si.stdout,sx.si.stderr=child_ends;sx.attrs=C.cast(attrs,P)
+                  cmd=C.create_unicode_buffer(subprocess.list2cmdline([sys.executable,'-I','-S','-B',os.path.abspath(__file__),'controller',str(writer)]))
+                  require(create(sys.executable,cmd,None,None,1,0x80000|4,None,None,C.byref(sx),C.byref(pi)),'suspended creation')
+                  require(pi.process and pi.thread and pi.pid and pi.tid and pi.process!=pi.thread and
+                          pi.process not in set(handles+[job,writer]) and pi.thread not in set(handles+[job,writer]),'complete native identity')
+                  delete(attrs);attrs=None
+                  for h in child_ends:require(close(h),'close inherited end in guardian');handles.remove(h)
+                  require(close(writer),'close guardian sentinel copy');writer=None
+                  membership(pi.process,job);limits(job,2);census(job,{pi.pid})
+                  require(wait(pi.process,0)==258,'controller alive suspended')
+                  # Independent observer packet before any application record or resume.
+                  c=exact_ref(pi.process)
+                  if mode=='pre-recording':
+                      print(json.dumps({'controller':c,'worker':None,'pre_recording_suspended':True}),flush=True)
+                  else:
+                      require(resume(pi.thread)==1,'resume controller once')
+                      child_reader=os.fdopen(msvcrt.open_osfhandle(parent[1],os.O_RDONLY|os.O_BINARY),'rb')
+                      handles.remove(parent[1])
+                      report=json.loads(readline(child_reader))
+                      require(report['controller']==c and report['worker']['pid']!=c['pid'],'distinct exact controller and worker response')
+                      wh=retain(report['worker'])
+                      try:
+                          membership(wh,job);membership(pi.process,job);census(job,{pi.pid,report['worker']['pid']})
+                          require(wait(wh,0)==258,'exact running worker')
+                      finally:require(close(wh),'close guardian worker observation')
+                      print(json.dumps({'controller':c,'worker':report['worker'],'pre_recording_suspended':False}),flush=True)
+                  # Guardian never exits just because stdin closes.
+                  while True:time.sleep(60)
+              finally:
+                  # Abnormal own-fixture cleanup only; observer cannot count this as
+                  # supervisor-loss PASS, since it insists guardian was alive first.
+                  if attrs is not None:delete(attrs)
+                  require(close(job),'close sole Job')
+                  if pi.process:
+                      require(wait(pi.process,10000)==0,'exact controller retirement after Job close')
+                      require(close(pi.process),'close controller process')
+                  if pi.thread:require(close(pi.thread),'close controller thread')
+                  if child_reader is not None:child_reader.close()
+                  if writer:require(close(writer),'close guardian sentinel writer')
+                  for h in handles:require(close(h),'close guardian pipe')
+          
+          def observe(mode):
+              r,w=pipe_pair();g=None;known=[];data=bytearray()
+              try:
+                  g=spawn('guardian',w,(mode,))
+                  # Popen retains the exact process handle returned from creating this
+                  # fixture. No PID lookup substitution or Job handle duplication.
+                  gh=int(g._handle);gref=exact_ref(gh)
+                  if gref['pid']!=g.pid or not verified_ref(gh,gref) or wait(gh,0)!=258:
+                      raise Inconclusive('guardian early exit or unverified identity')
+                  require(close(w),'observer drops sole write copy');w=None
+                  try:report=json.loads(readline(g.stdout))
+                  except (RuntimeError,ValueError,queue.Empty) as failure:
+                      raise Inconclusive('supervisor identity report missing or early exit') from failure
+                  require(report['pre_recording_suspended']==(mode=='pre-recording'),'exact fixture case')
+                  try:
+                      c=retain(report['controller']);known.append(c)
+                      if mode=='simultaneous':
+                          worker_handle=retain(report['worker']);known.append(worker_handle)
+                      else:require(report['worker'] is None,'unexpected worker in suspended case')
+                  except (OSError,RuntimeError,KeyError,TypeError,ValueError) as failure:
+                      raise Inconclusive('exact pre-loss identity acquisition unconfirmed') from failure
+                  if not (len(set(known))==len(known) and all(wait(h,0)==258 for h in known) and wait(gh,0)==258):
+                      raise Inconclusive('independent pre-loss identity or live proof unavailable')
+                  if read_sentinel(r,data,2,False) is not False or data!=(b'GCW' if mode=='simultaneous' else b'G'):
+                      raise Inconclusive('expected live inherited sentinel unavailable')
+                  # Adjacent successful requests, then verify dedicated intentional
+                  # exit codes on the retained exact supervisor handles. Do not count
+                  # an already-signalled supervisor as an intentional termination.
+                  if mode=='simultaneous':
+                      controlled_termination(c,report['controller'],CONTROLLER_INTENTIONAL_EXIT)
+                  controlled_termination(gh,gref,GUARDIAN_INTENTIONAL_EXIT)
+                  codes={'guardian':intentional_exit(gh,gref,GUARDIAN_INTENTIONAL_EXIT)}
+                  if mode=='simultaneous':
+                      codes['controller']=intentional_exit(c,report['controller'],CONTROLLER_INTENTIONAL_EXIT)
+                  try:gcode=g.wait(timeout=10)
+                  except subprocess.TimeoutExpired as failure:raise Inconclusive('guardian process wait unconfirmed') from failure
+                  if gcode!=GUARDIAN_INTENTIONAL_EXIT:
+                      raise Inconclusive('guardian exact Popen exit differs')
+                  states=[wait(h,10000) for h in known];eof=read_sentinel(r,data,5,True)
+                  require(data==(b'GCW' if mode=='simultaneous' else b'G'),'unexpected sentinel challenge suffix')
+                  result=classify(True,states,eof)
+                  require(result=='PASS','exact process and sentinel retirement incomplete')
+                  # Withhold identity from the classifier while retaining it for safe
+                  # fixture cleanup. EOF must not turn missing identity into success.
+                  require(classify(False,[],eof)=='INCONCLUSIVE','missing identity falsely accepted')
+                  return {'case':mode,'result':result,'supervisor_loss':True,
+                          'termination_requests':'two-adjacent-nonatomic' if mode=='simultaneous' else 'sole-owner-pre-resume',
+                          'intentional_supervisor_exit_codes':codes,
+                          'application_identity_record_created':False,
+                          'independent_processes_signalled':len(known),'sentinel_eof':eof,
+                          'identity_withheld_result':'INCONCLUSIVE',
+                          'actual_kernel_interruption':'NOT RUN'}
+              finally:
+                  if g is not None and g.poll() is None:g.kill();g.wait(timeout=10)
+                  for h in known:
+                      # Failure-only retirement of the exact retained fixture. Cannot
+                      # reach a positive report if the observation failed.
+                      if wait(h,0)!=0:retire_exact(h,75)
+                      require(close(h),'close independent process handle')
+                  if g is not None:g.stdin.close();g.stdout.close()
+                  if w:require(close(w),'close observer writer')
+                  require(close(r),'close observer sentinel reader')
+          
+          def negative(inherited=False):
+              # Explicit unrelated generic sleeper created by observer, not a child
+              # escaping a Job. Test EOF + known surviving workload without changing
+              # containment policy or permissions of any otherwise confined process.
+              r,w=pipe_pair();p=None;h=None;seen=bytearray()
+              try:
+                  p=spawn('negative-writer' if inherited else 'negative',w if inherited else None)
+                  require(close(w),'close observer fixture writer');w=None
+                  report=json.loads(readline(p.stdout))
+                  require(report['contained'] is False and report['worker']['pid']==p.pid,'negative fixture identity')
+                  h=retain(report['worker']);require(wait(h,0)==258,'negative fixture remains alive')
+                  eof=read_sentinel(r,seen,3,not inherited)
+                  require(eof is (not inherited) and seen==(b'W' if inherited else b'') and
+                          classify(True,[wait(h,0)],eof)=='FAIL' and classify(False,[],eof)=='INCONCLUSIVE',
+                          'sentinel-only outcome falsely accepted')
+                  return {'case':'negative-surviving-with-writer' if inherited else 'negative-surviving-with-eof',
+                          'result':'PASS','retirement_result':'FAIL',
+                          'identity_withheld_result':'INCONCLUSIVE','sentinel_eof':eof}
+              finally:
+                  if h:retire_exact(h,75);require(close(h),'close negative observation')
+                  if p:
+                      if p.poll() is None:p.kill()
+                      p.wait(timeout=10);p.stdin.close();p.stdout.close()
+                  if w:require(close(w),'close negative writer')
+                  require(close(r),'close negative reader')
+          
+          if __name__=='__main__':
+              args=sys.argv[1:]
+              if args==['negative']:worker(contained=False)
+              elif len(args)==2 and args[0]=='negative-writer':worker(int(args[1]),contained=False)
+              elif len(args)==2 and args[0]=='worker':worker(int(args[1]))
+              elif len(args)==2 and args[0]=='controller':controller(int(args[1]))
+              elif len(args)==3 and args[0]=='guardian' and args[1] in ('pre-recording','simultaneous'):guardian(args[1],int(args[2]))
+              elif not args:
+                  native()
+                  try:results=[negative(),negative(True),observe('pre-recording'),observe('simultaneous')]
+                  except Inconclusive as failure:
+                      print('INCONCLUSIVE_PUBLIC_SUPERVISOR_SENTINEL',str(failure),flush=True)
+                      raise SystemExit(1) from None
+                  print(json.dumps({'native_machine':os.environ['EXPECTED_MACHINE'],'cases':results},sort_keys=True),flush=True)
+                  print('PASS_PUBLIC_SUPERVISOR_SENTINEL_EVIDENCE',flush=True)
+                  print('INCONCLUSIVE_UNOBSERVED_KERNEL_CREATION_OUTCOME',flush=True)
+                  print('NOT_RUN_PRIVATE_ACL_RESTORATION_PROFILE_REMOVAL_OR_INFERENCE',flush=True)
+                  print('NOT_RUN_INNER_JOB_CHILD_CREATION_PROHIBITION',flush=True)
+              else:raise RuntimeError('unexpected fixture arguments')
+          '@
+          $fixture = Join-Path $env:RUNNER_TEMP ('supervisor-sentinel-' + [guid]::NewGuid().ToString('N') + '.py')
+          try {
+            [IO.File]::WriteAllText($fixture, $script, [Text.UTF8Encoding]::new($false))
+            & python -I -S -B $fixture
+            if ($LASTEXITCODE -ne 0) { throw "Fixture failed: $LASTEXITCODE" }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -ErrorAction Stop }
+          }
+          if (Test-Path -LiteralPath $fixture) { throw 'Fixture removal unconfirmed' }
+          Write-Output 'PASS_PUBLIC_SUPERVISOR_SENTINEL_FIXTURE_REMOVAL'
