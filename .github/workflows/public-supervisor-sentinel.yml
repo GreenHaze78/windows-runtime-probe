@@ -211,7 +211,7 @@ jobs:
               return subprocess.Popen([sys.executable,'-I','-S','-B',os.path.abspath(__file__),role,*extra,
                                        *([] if writer is None else [str(writer)])],
                                       stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=None,
-                                      startupinfo=startup,close_fds=True,text=True,buffersize=1)
+                                      startupinfo=startup,close_fds=True,text=True,bufsize=1)
           
           def worker(writer=None,contained=True):
               native()
