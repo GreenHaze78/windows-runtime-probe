@@ -1,0 +1,166 @@
+name: Public profile registration diagnostic
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            machine: '0x8664'
+          - runner: windows-11-arm
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+    steps:
+      - name: Verify visibility of only an owned disposable profile
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = @'
+          # Standalone generic Windows diagnostic for an ephemeral hosted runner.
+          # No model, repository checkout, user content, ACL/network changes or launch.
+          import ctypes as C
+          import os
+          from pathlib import Path
+          import uuid
+          
+          P=C.c_void_p
+          D=C.c_uint32
+          W=C.c_wchar_p
+          B=C.c_int32
+          HR=C.c_int32
+          U=C.c_ushort
+          def bind(lib,name,result,*args):
+              f=getattr(lib,name);f.restype=result;f.argtypes=args;return f
+          def check(value,message):
+              if not value:raise RuntimeError(message)
+          def load(name):return C.WinDLL(name,winmode=0x800,use_last_error=True)
+          k=load('kernel32.dll');a=load('advapi32.dll');u=load('userenv.dll');f=load('firewallapi.dll');ole=load('ole32.dll')
+          current=bind(k,'GetCurrentProcess',P)
+          machine=bind(k,'IsWow64Process2',B,P,C.POINTER(U),C.POINTER(U))
+          close=bind(k,'CloseHandle',B,P)
+          open_token=bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))
+          token_info=bind(a,'GetTokenInformation',B,P,C.c_int,P,D,C.POINTER(D))
+          valid_sid=bind(a,'IsValidSid',B,P)
+          length=bind(a,'GetLengthSid',D,P)
+          free_sid=bind(a,'FreeSid',P,P)
+          local_free=bind(k,'LocalFree',P,P)
+          sid_text=bind(a,'ConvertSidToStringSidW',B,P,C.POINTER(P))
+          derive=bind(u,'DeriveAppContainerSidFromAppContainerName',HR,W,C.POINTER(P))
+          create=bind(u,'CreateAppContainerProfile',HR,W,W,W,P,D,C.POINTER(P))
+          delete=bind(u,'DeleteAppContainerProfile',HR,W)
+          folder=bind(u,'GetAppContainerFolderPath',HR,W,C.POINTER(P))
+          co_free=bind(ole,'CoTaskMemFree',None,P)
+          class Block(C.Structure):
+              _fields_=[('count',D),('values',P)]
+          class Entry(C.Structure):
+              _fields_=[('sid',P),('user',P),('name',W),('display',P),('description',P),
+                        ('capabilities',Block),('binaries',Block),('working_directory',P),('package',P)]
+          EP=C.POINTER(Entry)
+          enum=bind(f,'NetworkIsolationEnumAppContainers',D,D,C.POINTER(D),C.POINTER(EP))
+          free_enum=bind(f,'NetworkIsolationFreeAppContainers',D,EP)
+          def raw_sid(ptr):
+              check(ptr and valid_sid(ptr),'SID_INVALID')
+              n=length(ptr);check(8<=n<=68,'SID_LENGTH')
+              return C.string_at(ptr,n)
+          def current_user():
+              token=P();check(open_token(current(),8,C.byref(token)) and token,'TOKEN_OPEN')
+              try:
+                  n=D();token_info(token,1,None,0,C.byref(n));check(8<=n.value<=4096,'TOKEN_EXTENT')
+                  data=C.create_string_buffer(n.value)
+                  check(token_info(token,1,data,n,C.byref(n)),'TOKEN_READ')
+                  return raw_sid(P.from_buffer(data).value)
+              finally:check(close(token),'TOKEN_CLOSE')
+          def observed(name,sid,user):
+              count=D();rows=EP()
+              rc=enum(1,C.byref(count),C.byref(rows))
+              check(rc==0,'ENUMERATION_FAILED')
+              try:
+                  check(count.value<=65536 and (count.value==0 or bool(rows)),'ENUMERATION_EXTENT')
+                  matches=0
+                  for index in range(count.value):
+                      row=rows[index]
+                      check(row.user,'ENUMERATION_USER_MISSING')
+                      if raw_sid(row.user)!=user:continue
+                      same_sid=raw_sid(row.sid)==sid
+                      same_name=(row.name or '').casefold()==name.casefold()
+                      if same_sid or same_name:
+                          check(same_sid and same_name and row.capabilities.count==0,'IDENTITY_OR_CAPABILITIES')
+                          matches+=1
+                  check(matches<=1,'DUPLICATE_REGISTRATION')
+                  return bool(matches)
+              finally:
+                  if rows:check(free_enum(rows)==0,'ENUMERATION_RELEASE')
+          def path_for(sid):
+              st=P();path=P()
+              check(sid_text(sid,C.byref(st)) and st,'SID_STRING')
+              try:
+                  check(folder(C.wstring_at(st),C.byref(path))==0 and path,'FOLDER_LOOKUP')
+                  result=Path(C.wstring_at(path))
+                  check(result.name.casefold()=='ac' and result.parent.parent.name.casefold()=='packages','FOLDER_SHAPE')
+                  return result
+              finally:
+                  if path:co_free(path)
+                  check(not local_free(st),'SID_STRING_RELEASE')
+          def missing(p):
+              try:os.lstat(p)
+              except FileNotFoundError:return True
+              return False
+          
+          def run():
+              pm=U();nm=U()
+              check(machine(current(),C.byref(pm),C.byref(nm)) and pm.value==0 and nm.value==int(os.environ['EXPECTED_MACHINE'],16),'ARCHITECTURE')
+              check(C.sizeof(P)==8 and C.sizeof(Entry)==88 and Entry.capabilities.offset==40 and Entry.package.offset==80,'ENUMERATION_ABI')
+              user=current_user();name='PublicProfileProbe.'+uuid.uuid4().hex
+              derived=P();owned=P();created=False;deleted=False;prior_visible=False;ac=None
+              check(derive(name,C.byref(derived))==0 and derived,'DERIVE')
+              try:
+                  sid=raw_sid(derived)
+                  check(not observed(name,sid,user),'PREEXISTING_REGISTRATION')
+                  check(current_user()==user,'CURRENT_USER_CHANGED_BEFORE_CREATE')
+                  rc=create(name,'Generic public test','Temporary generic zero capability profile',None,0,C.byref(owned))
+                  # No adoption of an existing or ambiguous profile.
+                  check(rc==0 and owned,'ATOMIC_CREATE')
+                  created=True
+                  try:
+                      check(raw_sid(owned)==sid,'CREATED_SID')
+                      ac=path_for(owned)
+                      check(ac.is_dir(),'FOLDER_PRESENT')
+                      prior_visible=observed(name,sid,user) and observed(name,sid,user)
+                      check(prior_visible,'CREATED_REGISTRATION_NOT_VISIBLE')
+                  finally:
+                      if created:
+                          # Atomic success alone does not authorize deletion when the
+                          # returned identity or current owner is ambiguous. Refuse
+                          # rather than deleting an unrelated/replaced profile.
+                          check(raw_sid(owned)==sid and current_user()==user,'DELETE_OWNERSHIP_UNCONFIRMED')
+                          deleted=delete(name)==0
+                          check(deleted,'DELETE_UNCONFIRMED')
+                  check(not observed(name,sid,user) and not observed(name,sid,user),'REGISTRATION_REMAINS')
+                  check(ac is not None and missing(ac) and missing(ac.parent),'PROFILE_FOLDER_REMAINS')
+                  check(current_user()==user,'CURRENT_USER_CHANGED')
+              finally:
+                  if owned:check(not free_sid(owned),'CREATED_SID_RELEASE')
+                  if derived:check(not free_sid(derived),'DERIVED_SID_RELEASE')
+              print('PASS_PUBLIC_PROFILE_REGISTRATION',hex(nm.value),'created_visible=true','deleted_not_visible=true','folder_removed=true')
+          
+          if __name__=='__main__':
+              try:run()
+              except BaseException as e:
+                  # Do not emit unrelated app names, SIDs, paths or traceback.
+                  label=str(e)
+                  print('REFUSED_PUBLIC_PROFILE_REGISTRATION',label if label.isascii() and label.replace('_','').isalnum() and label.isupper() else type(e).__name__)
+                  raise SystemExit(1)
+          '@
+          $script | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
