@@ -723,6 +723,24 @@ jobs:
                       'fresh ACL normalization changed semantics or not stable')
               return after
           
+          def report_evidence(data,stderr,report_eof,stderr_eof,wait_status,exit_ok,exit_code):
+              # Synthetic fixture only, no actual key/owner material passed to worker.
+              # Never print report contents; bounded JSON-escaped stderr is diagnostic.
+              return {'report_bytes':len(data),'report_newlines':data.count(b'\n'),
+                      'report_terminal_newline':data.endswith(b'\n'),'report_eof':report_eof,
+                      'stderr_bytes':len(stderr),'stderr_eof':stderr_eof,
+                      'stderr_sha256':hashlib.sha256(stderr).hexdigest(),
+                      'stderr_excerpt':bytes(stderr[:4096]).decode('utf-8',errors='backslashreplace'),
+                      'wait_status':wait_status,'exit_query_confirmed':exit_ok,
+                      'exit_code':exit_code if exit_ok else None}
+          
+          def checked_report(data,stderr,report_eof,stderr_eof,wait_status,exit_ok,exit_code):
+              require(report_eof is True and stderr_eof is True and wait_status==0 and
+                      exit_ok is True and exit_code==0 and not stderr and
+                      len(data)<=16384 and data.count(b'\n')==1 and data.endswith(b'\n'),
+                      'exact report, empty stderr and retained child retirement')
+              return exact_load(bytes(data[:-1]))
+          
           class Reservation:
               """Synthetic owner-side durable chain, not a production recovery authority."""
               def __init__(self,path,key,receipt,exclusive):
@@ -885,23 +903,38 @@ jobs:
                       require(hdr[0]==1 and 8<=length<=68 and ptr+length<=start+n,'AppContainer SID extent')
                       require(p.raw_sid(ptr)==expected_sid,'exact AppContainer SID')
                   finally:require(p.close(t),'child token close')
-              def collect_report(h,process):
+              def collect_report(h,err_h,process):
                   import time
-                  data=bytearray();deadline=time.monotonic()+30
-                  while time.monotonic()<deadline:
-                      available=D();C.set_last_error(0);ok=f.peek(h,None,0,None,C.byref(available),None)
-                      if not ok:
-                          require(C.get_last_error()==109,'report pipe status')
-                          break
-                      if available.value:
-                          require(len(data)+available.value<=16384,'report bound')
-                          z=C.create_string_buffer(available.value);n=D()
-                          require(f.read_file(h,z,available.value,C.byref(n),None) and 0<n.value<=available.value,'report read')
-                          data.extend(z.raw[:n.value])
-                      else:time.sleep(.02)
-                  else:raise RuntimeError('report pipe EOF unconfirmed')
-                  require(f.wait(process,10000)==0 and data.count(b'\n')==1 and data.endswith(b'\n'),'exact report and child retirement')
-                  return exact_load(bytes(data[:-1]))
+                  buffers=[bytearray(),bytearray()];eof=[False,False];deadline=time.monotonic()+30
+                  reported=False
+                  def log_evidence(wait_status):
+                      ec=D();exit_ok=bool(f.get_exit(process,C.byref(ec)))
+                      print('CHILD_REPORT_EVIDENCE',json.dumps(report_evidence(
+                          *buffers,*eof,wait_status,exit_ok,ec.value),sort_keys=True),flush=True)
+                      return exit_ok,ec.value
+                  try:
+                      while time.monotonic()<deadline and not all(eof):
+                          progress=False
+                          for i,pipe in enumerate((h,err_h)):
+                              if eof[i]:continue
+                              available=D();C.set_last_error(0);ok=f.peek(pipe,None,0,None,C.byref(available),None)
+                              if not ok:
+                                  require(C.get_last_error()==109,'report or stderr pipe status')
+                                  eof[i]=True;progress=True;continue
+                              if available.value:
+                                  require(len(buffers[i])+available.value<=16384,'bounded report or stderr extent')
+                                  z=C.create_string_buffer(available.value);n=D()
+                                  require(f.read_file(pipe,z,available.value,C.byref(n),None) and
+                                          0<n.value<=available.value,'complete bounded report/stderr read')
+                                  buffers[i].extend(z.raw[:n.value]);progress=True
+                          if not progress:time.sleep(.02)
+                      require(all(eof),'report/stderr EOF unconfirmed')
+                      waited=f.wait(process,10000)
+                      exit_ok,exit_code=log_evidence(waited);reported=True
+                      return checked_report(*buffers,*eof,waited,exit_ok,exit_code)
+                  except BaseException:
+                      if not reported:log_evidence(f.wait(process,0))
+                      raise
               def launch_worker(exe,script,cwd,environment,request,profile_sid,owner,protected_handles):
                   """One active child, creation-time Job and exact inherited report pipe.
                   Return only after exact process handle/Job accounting and all handle closes.
@@ -939,15 +972,15 @@ jobs:
                       require(pi.process and pi.thread and pi.pid and pi.tid,'exact child handles')
                       f.delete(attrs);attrs=None
                       for h in ends:require(p.close(h),'close parent inherited copy');handles.remove(h)
-                      # stdin is unused; close parent write immediately. stderr is held for EOF and
-                      # checked after child exit; worker has no input or stderr output on success.
+                      # stdin is unused; close parent write immediately. Both report and
+                      # stderr are drained with bounded polls; success requires empty stderr.
                       require(p.close(parents[0]),'close unused input');handles.remove(parents[0])
                       f.membership(pi.process,job);f.limits(job,1);f.census(job,{pi.pid})
                       ident=f.ref(pi.process);require(ident['pid']==pi.pid,'retained child process identity')
                       child_token(pi.process,owner,p.raw_sid(profile_sid))
                       require(f.query_image(pi.process)==os.path.normcase(os.path.normpath(str(exe))),'exact child image')
                       require(f.resume(pi.thread)==1,'exact resume once')
-                      result=collect_report(parents[1],pi.process)
+                      result=collect_report(parents[1],parents[2],pi.process)
                       ec=D();require(f.get_exit(pi.process,C.byref(ec)) and ec.value==0 and f.ref(pi.process)==ident,'exact child exit')
                       # EOF on stderr after wait. No unbounded read; unexpected output is inconclusive.
                       avail=D();C.set_last_error(0);status=f.peek(parents[2],None,0,None,C.byref(avail),None)
@@ -1196,7 +1229,7 @@ jobs:
           '@
           $file = Join-Path $root 'public_authority_parent.py'
           [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
-          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'cbe5e7987aadda0837a337d6767d1038cd757a71ed37c082293f9cddba10d691') { throw 'Exact source hash mismatch' }
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2a050165595a8b4d5663494fc33df03bdd1280519f5591acea008c09f2a2a442') { throw 'Exact source hash mismatch' }
           $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python.IndexOf('\WindowsApps\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
           & $python -I -S -B -c 'import os,sys,runpy; sys.path.insert(0,sys.argv[1]); import public_foreground_primitives as f; f.require(os.path.normcase(os.path.realpath(sys.executable))==os.path.normcase(os.path.realpath(sys.argv[2])), "selected interpreter differs"); f.native(); print("PASS_SELECTED_NATIVE_INTERPRETER", sys.executable, os.environ["EXPECTED_MACHINE"], flush=True); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root $python
@@ -1921,6 +1954,24 @@ jobs:
                       'fresh ACL normalization changed semantics or not stable')
               return after
           
+          def report_evidence(data,stderr,report_eof,stderr_eof,wait_status,exit_ok,exit_code):
+              # Synthetic fixture only, no actual key/owner material passed to worker.
+              # Never print report contents; bounded JSON-escaped stderr is diagnostic.
+              return {'report_bytes':len(data),'report_newlines':data.count(b'\n'),
+                      'report_terminal_newline':data.endswith(b'\n'),'report_eof':report_eof,
+                      'stderr_bytes':len(stderr),'stderr_eof':stderr_eof,
+                      'stderr_sha256':hashlib.sha256(stderr).hexdigest(),
+                      'stderr_excerpt':bytes(stderr[:4096]).decode('utf-8',errors='backslashreplace'),
+                      'wait_status':wait_status,'exit_query_confirmed':exit_ok,
+                      'exit_code':exit_code if exit_ok else None}
+          
+          def checked_report(data,stderr,report_eof,stderr_eof,wait_status,exit_ok,exit_code):
+              require(report_eof is True and stderr_eof is True and wait_status==0 and
+                      exit_ok is True and exit_code==0 and not stderr and
+                      len(data)<=16384 and data.count(b'\n')==1 and data.endswith(b'\n'),
+                      'exact report, empty stderr and retained child retirement')
+              return exact_load(bytes(data[:-1]))
+          
           class Reservation:
               """Synthetic owner-side durable chain, not a production recovery authority."""
               def __init__(self,path,key,receipt,exclusive):
@@ -2083,23 +2134,38 @@ jobs:
                       require(hdr[0]==1 and 8<=length<=68 and ptr+length<=start+n,'AppContainer SID extent')
                       require(p.raw_sid(ptr)==expected_sid,'exact AppContainer SID')
                   finally:require(p.close(t),'child token close')
-              def collect_report(h,process):
+              def collect_report(h,err_h,process):
                   import time
-                  data=bytearray();deadline=time.monotonic()+30
-                  while time.monotonic()<deadline:
-                      available=D();C.set_last_error(0);ok=f.peek(h,None,0,None,C.byref(available),None)
-                      if not ok:
-                          require(C.get_last_error()==109,'report pipe status')
-                          break
-                      if available.value:
-                          require(len(data)+available.value<=16384,'report bound')
-                          z=C.create_string_buffer(available.value);n=D()
-                          require(f.read_file(h,z,available.value,C.byref(n),None) and 0<n.value<=available.value,'report read')
-                          data.extend(z.raw[:n.value])
-                      else:time.sleep(.02)
-                  else:raise RuntimeError('report pipe EOF unconfirmed')
-                  require(f.wait(process,10000)==0 and data.count(b'\n')==1 and data.endswith(b'\n'),'exact report and child retirement')
-                  return exact_load(bytes(data[:-1]))
+                  buffers=[bytearray(),bytearray()];eof=[False,False];deadline=time.monotonic()+30
+                  reported=False
+                  def log_evidence(wait_status):
+                      ec=D();exit_ok=bool(f.get_exit(process,C.byref(ec)))
+                      print('CHILD_REPORT_EVIDENCE',json.dumps(report_evidence(
+                          *buffers,*eof,wait_status,exit_ok,ec.value),sort_keys=True),flush=True)
+                      return exit_ok,ec.value
+                  try:
+                      while time.monotonic()<deadline and not all(eof):
+                          progress=False
+                          for i,pipe in enumerate((h,err_h)):
+                              if eof[i]:continue
+                              available=D();C.set_last_error(0);ok=f.peek(pipe,None,0,None,C.byref(available),None)
+                              if not ok:
+                                  require(C.get_last_error()==109,'report or stderr pipe status')
+                                  eof[i]=True;progress=True;continue
+                              if available.value:
+                                  require(len(buffers[i])+available.value<=16384,'bounded report or stderr extent')
+                                  z=C.create_string_buffer(available.value);n=D()
+                                  require(f.read_file(pipe,z,available.value,C.byref(n),None) and
+                                          0<n.value<=available.value,'complete bounded report/stderr read')
+                                  buffers[i].extend(z.raw[:n.value]);progress=True
+                          if not progress:time.sleep(.02)
+                      require(all(eof),'report/stderr EOF unconfirmed')
+                      waited=f.wait(process,10000)
+                      exit_ok,exit_code=log_evidence(waited);reported=True
+                      return checked_report(*buffers,*eof,waited,exit_ok,exit_code)
+                  except BaseException:
+                      if not reported:log_evidence(f.wait(process,0))
+                      raise
               def launch_worker(exe,script,cwd,environment,request,profile_sid,owner,protected_handles):
                   """One active child, creation-time Job and exact inherited report pipe.
                   Return only after exact process handle/Job accounting and all handle closes.
@@ -2137,15 +2203,15 @@ jobs:
                       require(pi.process and pi.thread and pi.pid and pi.tid,'exact child handles')
                       f.delete(attrs);attrs=None
                       for h in ends:require(p.close(h),'close parent inherited copy');handles.remove(h)
-                      # stdin is unused; close parent write immediately. stderr is held for EOF and
-                      # checked after child exit; worker has no input or stderr output on success.
+                      # stdin is unused; close parent write immediately. Both report and
+                      # stderr are drained with bounded polls; success requires empty stderr.
                       require(p.close(parents[0]),'close unused input');handles.remove(parents[0])
                       f.membership(pi.process,job);f.limits(job,1);f.census(job,{pi.pid})
                       ident=f.ref(pi.process);require(ident['pid']==pi.pid,'retained child process identity')
                       child_token(pi.process,owner,p.raw_sid(profile_sid))
                       require(f.query_image(pi.process)==os.path.normcase(os.path.normpath(str(exe))),'exact child image')
                       require(f.resume(pi.thread)==1,'exact resume once')
-                      result=collect_report(parents[1],pi.process)
+                      result=collect_report(parents[1],parents[2],pi.process)
                       ec=D();require(f.get_exit(pi.process,C.byref(ec)) and ec.value==0 and f.ref(pi.process)==ident,'exact child exit')
                       # EOF on stderr after wait. No unbounded read; unexpected output is inconclusive.
                       avail=D();C.set_last_error(0);status=f.peek(parents[2],None,0,None,C.byref(avail),None)
@@ -2394,7 +2460,7 @@ jobs:
           '@
           $file = Join-Path $root 'public_authority_parent.py'
           [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
-          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'cbe5e7987aadda0837a337d6767d1038cd757a71ed37c082293f9cddba10d691') { throw 'Exact source hash mismatch' }
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2a050165595a8b4d5663494fc33df03bdd1280519f5591acea008c09f2a2a442') { throw 'Exact source hash mismatch' }
           $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python.IndexOf('\WindowsApps\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
           & $python -I -S -B -c 'import os,sys,runpy; sys.path.insert(0,sys.argv[1]); import public_foreground_primitives as f; f.require(os.path.normcase(os.path.realpath(sys.executable))==os.path.normcase(os.path.realpath(sys.argv[2])), "selected interpreter differs"); f.native(); print("PASS_SELECTED_NATIVE_INTERPRETER", sys.executable, os.environ["EXPECTED_MACHINE"], flush=True); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root $python
