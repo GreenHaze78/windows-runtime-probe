@@ -1149,7 +1149,7 @@ jobs:
           [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
           if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '50cd536ffe54f4755bf3517dcb4d1a0f49015956576f7cf66a8cf94c8e52170e') { throw 'Exact source hash mismatch' }
           $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-          if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python -match '\WindowsApps\' -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
+          if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python.IndexOf('\WindowsApps\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
           & $python -I -S -B -c 'import os,sys,runpy; sys.path.insert(0,sys.argv[1]); import public_foreground_primitives as f; f.require(os.path.normcase(os.path.realpath(sys.executable))==os.path.normcase(os.path.realpath(sys.argv[2])), "selected interpreter differs"); f.native(); print("PASS_SELECTED_NATIVE_INTERPRETER", sys.executable, os.environ["EXPECTED_MACHINE"], flush=True); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root $python
           if ($LASTEXITCODE -ne 0) { throw "Native qualification did not pass" }
           Remove-Item -LiteralPath $root -Recurse -ErrorAction Stop
@@ -2298,7 +2298,7 @@ jobs:
           [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
           if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '50cd536ffe54f4755bf3517dcb4d1a0f49015956576f7cf66a8cf94c8e52170e') { throw 'Exact source hash mismatch' }
           $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-          if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python -match '\WindowsApps\' -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
+          if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python.IndexOf('\WindowsApps\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
           & $python -I -S -B -c 'import os,sys,runpy; sys.path.insert(0,sys.argv[1]); import public_foreground_primitives as f; f.require(os.path.normcase(os.path.realpath(sys.executable))==os.path.normcase(os.path.realpath(sys.argv[2])), "selected interpreter differs"); f.native(); print("PASS_SELECTED_NATIVE_INTERPRETER", sys.executable, os.environ["EXPECTED_MACHINE"], flush=True); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root $python
           if ($LASTEXITCODE -ne 0) { throw "Native qualification did not pass" }
           Remove-Item -LiteralPath $root -Recurse -ErrorAction Stop
