@@ -693,6 +693,36 @@ jobs:
               require(canonical(obj)==raw,'noncanonical record')
               return obj
           
+          def verify_gui_python(path,machine):
+              # Native sibling from the exact selected runner installation.
+              # PE signature, optional-header bounds, native machine and GUI subsystem.
+              with path.open('rb') as f:
+                  dos=f.read(64)
+                  require(len(dos)==64 and dos[:2]==b'MZ','worker DOS header')
+                  offset=struct.unpack_from('<I',dos,60)[0]
+                  require(64<=offset<=min(1024*1024,path.stat().st_size-94),'worker PE offset')
+                  f.seek(offset);head=f.read(94)
+              require(len(head)==94 and head[:4]==b'PE\0\0' and
+                      struct.unpack_from('<H',head,4)[0]==machine and
+                      struct.unpack_from('<H',head,20)[0]>=70 and
+                      struct.unpack_from('<H',head,24)[0]==0x20b and
+                      struct.unpack_from('<H',head,92)[0]==2,
+                      'exact native GUI Python image')
+              return True
+          
+          def worker_environment(system_root,ac):
+              # Exact five-variable seed used by both previously successful native
+              # serial AppContainer lanes. No inherited PATH/APPDATA and no new grant.
+              from pathlib import PureWindowsPath
+              root=PureWindowsPath(system_root);local=PureWindowsPath(ac)
+              require(root.is_absolute() and local.is_absolute() and
+                      local.name.casefold()=='ac' and local.parent.parent.name.casefold()=='packages',
+                      'exact OS-derived AppContainer path')
+              env={'SystemRoot':str(root),'WINDIR':str(root),
+                   'LOCALAPPDATA':str(local.parent.parent.parent),
+                   'TEMP':str(local/'Temp'),'TMP':str(local/'Temp')}
+              return '\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+          
           def ace_list(raw):
               pos=8;out=[]
               for _ in range(struct.unpack_from('<H',raw,4)[0]):
@@ -1043,7 +1073,7 @@ jobs:
                       shutil.copyfile(src,dst)
                       require(hashlib.sha256(src.read_bytes()).digest()==hashlib.sha256(dst.read_bytes()).digest(),'exact runtime copy')
                   for item in base.iterdir():
-                      if item.name.casefold()=='python.exe' or item.suffix.casefold()=='.dll':copy(item,root/item.name)
+                      if item.name.casefold()=='pythonw.exe' or item.suffix.casefold()=='.dll':copy(item,root/item.name)
                   for folder in ('Lib','DLLs'):
                       source=base/folder;regular(source,True)
                       for dirpath,dirs,files in os.walk(source,followlinks=False):
@@ -1053,7 +1083,13 @@ jobs:
                           for x in files:
                               if not x.endswith(('.pyc','.pyo')):copy(where/x,dest/x)
                   copy(script_path,root/'access_worker.py')
-                  return root/'python.exe',root/'access_worker.py'
+                  machine=int(os.environ['EXPECTED_MACHINE'],16)
+                  require(verify_gui_python(base/'pythonw.exe',machine) and
+                          verify_gui_python(root/'pythonw.exe',machine),'native GUI companion')
+                  print('STAGED_NATIVE_GUI_WORKER',json.dumps({'machine':hex(machine),
+                        'subsystem':'GUI','sha256':hashlib.sha256((root/'pythonw.exe').read_bytes()).hexdigest()},
+                        sort_keys=True),flush=True)
+                  return root/'pythonw.exe',root/'access_worker.py'
           
               def run_fixture(base,script_path):
                   import shutil,uuid
@@ -1149,11 +1185,7 @@ jobs:
                               # low integrity disposable positive controls; no WRITE_DAC/WRITE_OWNER granted.
                               row['granted']=grant(row['h'],row['baseline'],owned,0x001301ff if row['dir'] else 0x0013019f,row['name'])
                       before=ledger.read_bytes();nonce=secrets.token_hex(16)
-                      profile_base=ac.parent.parent.parent
-                      env={'SystemRoot':os.environ['SystemRoot'],'WINDIR':os.environ['SystemRoot'],
-                           'PATH':str(runtime)+';'+str(Path(os.environ['SystemRoot'])/'System32'),
-                           'LOCALAPPDATA':str(profile_base),'APPDATA':str(ac),'TEMP':str(ac),'TMP':str(ac)}
-                      envwire='\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+                      envwire=worker_environment(os.environ['SystemRoot'],ac)
                       req=dict(nonce=nonce,user=user.hex(),app_sid=raw.hex(),
                                machine=int(os.environ['EXPECTED_MACHINE'],16),paths=paths)
                       report=launch_worker(exe,script,runtime,envwire,req,owned,user,[lock,base_h,*[r['h'] for r in objects],*[h for h,_ in runtime_handles]])
@@ -1229,7 +1261,7 @@ jobs:
           '@
           $file = Join-Path $root 'public_authority_parent.py'
           [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
-          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2a050165595a8b4d5663494fc33df03bdd1280519f5591acea008c09f2a2a442') { throw 'Exact source hash mismatch' }
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '98e6d11dc9c5de2f9e6bffc6ac3dcd06af7e2616a9c3b1546974c73d91ea6532') { throw 'Exact source hash mismatch' }
           $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python.IndexOf('\WindowsApps\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
           & $python -I -S -B -c 'import os,sys,runpy; sys.path.insert(0,sys.argv[1]); import public_foreground_primitives as f; f.require(os.path.normcase(os.path.realpath(sys.executable))==os.path.normcase(os.path.realpath(sys.argv[2])), "selected interpreter differs"); f.native(); print("PASS_SELECTED_NATIVE_INTERPRETER", sys.executable, os.environ["EXPECTED_MACHINE"], flush=True); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root $python
@@ -1924,6 +1956,36 @@ jobs:
               require(canonical(obj)==raw,'noncanonical record')
               return obj
           
+          def verify_gui_python(path,machine):
+              # Native sibling from the exact selected runner installation.
+              # PE signature, optional-header bounds, native machine and GUI subsystem.
+              with path.open('rb') as f:
+                  dos=f.read(64)
+                  require(len(dos)==64 and dos[:2]==b'MZ','worker DOS header')
+                  offset=struct.unpack_from('<I',dos,60)[0]
+                  require(64<=offset<=min(1024*1024,path.stat().st_size-94),'worker PE offset')
+                  f.seek(offset);head=f.read(94)
+              require(len(head)==94 and head[:4]==b'PE\0\0' and
+                      struct.unpack_from('<H',head,4)[0]==machine and
+                      struct.unpack_from('<H',head,20)[0]>=70 and
+                      struct.unpack_from('<H',head,24)[0]==0x20b and
+                      struct.unpack_from('<H',head,92)[0]==2,
+                      'exact native GUI Python image')
+              return True
+          
+          def worker_environment(system_root,ac):
+              # Exact five-variable seed used by both previously successful native
+              # serial AppContainer lanes. No inherited PATH/APPDATA and no new grant.
+              from pathlib import PureWindowsPath
+              root=PureWindowsPath(system_root);local=PureWindowsPath(ac)
+              require(root.is_absolute() and local.is_absolute() and
+                      local.name.casefold()=='ac' and local.parent.parent.name.casefold()=='packages',
+                      'exact OS-derived AppContainer path')
+              env={'SystemRoot':str(root),'WINDIR':str(root),
+                   'LOCALAPPDATA':str(local.parent.parent.parent),
+                   'TEMP':str(local/'Temp'),'TMP':str(local/'Temp')}
+              return '\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+          
           def ace_list(raw):
               pos=8;out=[]
               for _ in range(struct.unpack_from('<H',raw,4)[0]):
@@ -2274,7 +2336,7 @@ jobs:
                       shutil.copyfile(src,dst)
                       require(hashlib.sha256(src.read_bytes()).digest()==hashlib.sha256(dst.read_bytes()).digest(),'exact runtime copy')
                   for item in base.iterdir():
-                      if item.name.casefold()=='python.exe' or item.suffix.casefold()=='.dll':copy(item,root/item.name)
+                      if item.name.casefold()=='pythonw.exe' or item.suffix.casefold()=='.dll':copy(item,root/item.name)
                   for folder in ('Lib','DLLs'):
                       source=base/folder;regular(source,True)
                       for dirpath,dirs,files in os.walk(source,followlinks=False):
@@ -2284,7 +2346,13 @@ jobs:
                           for x in files:
                               if not x.endswith(('.pyc','.pyo')):copy(where/x,dest/x)
                   copy(script_path,root/'access_worker.py')
-                  return root/'python.exe',root/'access_worker.py'
+                  machine=int(os.environ['EXPECTED_MACHINE'],16)
+                  require(verify_gui_python(base/'pythonw.exe',machine) and
+                          verify_gui_python(root/'pythonw.exe',machine),'native GUI companion')
+                  print('STAGED_NATIVE_GUI_WORKER',json.dumps({'machine':hex(machine),
+                        'subsystem':'GUI','sha256':hashlib.sha256((root/'pythonw.exe').read_bytes()).hexdigest()},
+                        sort_keys=True),flush=True)
+                  return root/'pythonw.exe',root/'access_worker.py'
           
               def run_fixture(base,script_path):
                   import shutil,uuid
@@ -2380,11 +2448,7 @@ jobs:
                               # low integrity disposable positive controls; no WRITE_DAC/WRITE_OWNER granted.
                               row['granted']=grant(row['h'],row['baseline'],owned,0x001301ff if row['dir'] else 0x0013019f,row['name'])
                       before=ledger.read_bytes();nonce=secrets.token_hex(16)
-                      profile_base=ac.parent.parent.parent
-                      env={'SystemRoot':os.environ['SystemRoot'],'WINDIR':os.environ['SystemRoot'],
-                           'PATH':str(runtime)+';'+str(Path(os.environ['SystemRoot'])/'System32'),
-                           'LOCALAPPDATA':str(profile_base),'APPDATA':str(ac),'TEMP':str(ac),'TMP':str(ac)}
-                      envwire='\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+                      envwire=worker_environment(os.environ['SystemRoot'],ac)
                       req=dict(nonce=nonce,user=user.hex(),app_sid=raw.hex(),
                                machine=int(os.environ['EXPECTED_MACHINE'],16),paths=paths)
                       report=launch_worker(exe,script,runtime,envwire,req,owned,user,[lock,base_h,*[r['h'] for r in objects],*[h for h,_ in runtime_handles]])
@@ -2460,7 +2524,7 @@ jobs:
           '@
           $file = Join-Path $root 'public_authority_parent.py'
           [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
-          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2a050165595a8b4d5663494fc33df03bdd1280519f5591acea008c09f2a2a442') { throw 'Exact source hash mismatch' }
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '98e6d11dc9c5de2f9e6bffc6ac3dcd06af7e2616a9c3b1546974c73d91ea6532') { throw 'Exact source hash mismatch' }
           $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python.IndexOf('\WindowsApps\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
           & $python -I -S -B -c 'import os,sys,runpy; sys.path.insert(0,sys.argv[1]); import public_foreground_primitives as f; f.require(os.path.normcase(os.path.realpath(sys.executable))==os.path.normcase(os.path.realpath(sys.argv[2])), "selected interpreter differs"); f.native(); print("PASS_SELECTED_NATIVE_INTERPRETER", sys.executable, os.environ["EXPECTED_MACHINE"], flush=True); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root $python
