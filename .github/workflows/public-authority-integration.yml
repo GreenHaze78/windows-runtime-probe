@@ -693,6 +693,36 @@ jobs:
               require(canonical(obj)==raw,'noncanonical record')
               return obj
           
+          def ace_list(raw):
+              pos=8;out=[]
+              for _ in range(struct.unpack_from('<H',raw,4)[0]):
+                  require(pos+4<=len(raw),'ACE bounds')
+                  size=struct.unpack_from('<H',raw,pos+2)[0]
+                  require(8<=size<=len(raw)-pos,'ACE extent')
+                  out.append(raw[pos:pos+size]);pos+=size
+              return out
+          
+          def descriptor_delta(label,before,after):
+              require(label in ('base','positive_dir','positive_file'),'synthetic descriptor label')
+              def acl_summary(raw):
+                  return {'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),
+                          'ace_sha256':[hashlib.sha256(x).hexdigest() for x in ace_list(raw)]}
+              return {'fixture':label,'owner_equal':before[0]==after[0],'group_equal':before[1]==after[1],
+                      'control_before':hex(before[2]),'control_after':hex(after[2]),
+                      'control_xor':hex(before[2]^after[2]),'dacl_equal':before[3]==after[3],
+                      'dacl_before':acl_summary(before[3]),'dacl_after':acl_summary(after[3])}
+          
+          def require_normalized(before,after,confirmed):
+              # Same mechanism as previously passed public failure_probe.py:
+              # normalize only fresh disposable targets before recording their baseline.
+              # Original owner/group, ordered ACE bytes and protected/present DACL
+              # cannot change. The new baseline must be stable under exact re-write.
+              require(before[:2]==after[:2] and ace_list(before[3])==ace_list(after[3]) and
+                      before[2]&0x1004==0x1004 and after[2]&0x1004==0x1004 and
+                      (before[2]^after[2])&~0x0508==0 and after==confirmed,
+                      'fresh ACL normalization changed semantics or not stable')
+              return after
+          
           class Reservation:
               """Synthetic owner-side durable chain, not a production recovery authority."""
               def __init__(self,path,key,receipt,exclusive):
@@ -749,6 +779,7 @@ jobs:
               getsec=p.bind(a,'GetSecurityInfo',D,P,C.c_int,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
               control=p.bind(a,'GetSecurityDescriptorControl',B,P,C.POINTER(C.c_ushort),C.POINTER(D))
               setsec=p.bind(a,'SetSecurityInfo',D,P,C.c_int,D,P,P,P,P)
+              valid_acl=p.bind(a,'IsValidAcl',B,P)
           
               def sid_text(raw):
                   buf=C.create_string_buffer(raw,len(raw));out=P()
@@ -804,9 +835,31 @@ jobs:
                       raw=C.string_at(acl,size)
                       return p.raw_sid(owner),p.raw_sid(group),ctl.value&0x150c,raw
                   finally:require(not p.local_free(sd),'ACL query descriptor release')
+              def write_protected_acl(h,raw):
+                  buf=C.create_string_buffer(raw,len(raw))
+                  require(valid_acl(buf) and setsec(h,1,0x80000004,None,None,buf,None)==0,'write exact protected DACL')
               def restore(h,baseline):
-                  prior=C.create_string_buffer(baseline[3],len(baseline[3]))
-                  require(setsec(h,1,0x80000004,None,None,prior,None)==0 and descriptor(h)==baseline,'exact ACL restored')
+                  write_protected_acl(h,baseline[3])
+                  require(descriptor(h)==baseline,'exact ACL restored')
+              def normalized_fresh(h,pin,label,directory):
+                  require(label in ('base','positive_dir','positive_file') and
+                          file_identity(h,directory)==pin,'exact fresh synthetic normalization scope')
+                  before=descriptor(h)
+                  write_protected_acl(h,before[3])
+                  after=descriptor(h)
+                  print('FRESH_ACL_NORMALIZATION',json.dumps(descriptor_delta(label,before,after),sort_keys=True),flush=True)
+                  # Refuse a semantic change before any second write. Only metadata
+                  # normalization allowed here, before the receipt and reservation.
+                  require_normalized(before,after,after)
+                  write_protected_acl(h,after[3])
+                  confirmed=descriptor(h)
+                  require(file_identity(h,directory)==pin,'normalized fixture identity')
+                  return require_normalized(before,after,confirmed)
+              def normalize_new_path(path,label,directory):
+                  aliases,pin=alias_and_pin(path,directory)
+                  h=open_fixture(path,directory,rights=0x60080)
+                  try:return pin,normalized_fresh(h,pin,label,directory)
+                  finally:require(p.close(h),'normalized fresh fixture handle close')
           
               def noninherited(h):
                   flags=D();require(f.info(h,C.byref(flags)) and not flags.value&1,'noninherited fixture handle')
@@ -924,23 +977,16 @@ jobs:
               class Access(C.Structure):
                   _fields_=[('mask',D),('mode',C.c_int),('inherit',D),('trustee',Trustee)]
               entries=p.bind(a,'SetEntriesInAclW',D,D,C.POINTER(Access),P,C.POINTER(P))
-              def grant(h,baseline,sid,mask):
+              def grant(h,baseline,sid,mask,label):
                   old=C.create_string_buffer(baseline[3],len(baseline[3]));new=P()
                   ent=Access(mask,1,0,Trustee(None,0,0,0,sid))
                   require(entries(1,C.byref(ent),old,C.byref(new))==0 and new,'temporary synthetic grant')
                   try:
-                      require(setsec(h,1,0x80000004,None,None,new,None)==0,'apply fixture grant')
+                      require(valid_acl(new) and setsec(h,1,0x80000004,None,None,new,None)==0,'apply fixture grant')
                       now=descriptor(h)
+                      print('SYNTHETIC_GRANT_DESCRIPTOR',json.dumps(descriptor_delta(label,baseline,now),sort_keys=True),flush=True)
                       require(now[:3]==baseline[:3] and now!=baseline,'exact changed descriptor')
                       # No other ACE may change. Compare actual ordered ACE payloads.
-                      def ace_list(raw):
-                          pos=8;out=[]
-                          for _ in range(struct.unpack_from('<H',raw,4)[0]):
-                              require(pos+4<=len(raw),'ACE bounds')
-                              size=struct.unpack_from('<H',raw,pos+2)[0]
-                              require(8<=size<=len(raw)-pos,'ACE extent')
-                              out.append(raw[pos:pos+size]);pos+=size
-                          return out
                       raw=p.raw_sid(sid);extra=struct.pack('<BBHI',0,0,8+len(raw),mask)+raw
                       actual=ace_list(now[3]);require(actual.count(extra)==1,'one exact temporary ACE')
                       actual.remove(extra);require(actual==ace_list(baseline[3]),'baseline ACEs unchanged')
@@ -992,7 +1038,7 @@ jobs:
                       base_aliases,base_id=alias_and_pin(base,True)
                       base_h=open_fixture(base,True,rights=0x60080)
                       noninherited(base_h);require(file_identity(base_h,True)==base_id,'exact base identity')
-                      base_baseline=descriptor(base_h);require(base_baseline[0]==user,'exact base owner')
+                      base_baseline=normalized_fresh(base_h,base_id,'base',True);require(base_baseline[0]==user,'exact base owner')
                       protected=base/'protected';new_dir(protected,owner_only)
                       ledger=protected/'ledger';key=protected/'key';lockpath=protected/'reservation.lock'
                       material=secrets.token_bytes(32);new_file(ledger,owner_only,b'');new_file(key,owner_only,material)
@@ -1018,7 +1064,9 @@ jobs:
                           return True
                       require(exclusive(),'initial exclusive lock')
                       positive=base/'positive';new_dir(positive,owner_only+low)
+                      normalized={'positive_dir':normalize_new_path(positive,'positive_dir',True)}
                       positive_file=positive/'positive.bin';new_file(positive_file,owner_only+low,b'positive synthetic fixture')
+                      normalized['positive_file']=normalize_new_path(positive_file,'positive_file',False)
                       # Runtime/access grants are created only after durable reservation.
                       runtime=base/'runtime'
                       paths={'lock':lock_aliases};pins={'lock':lock_id}
@@ -1028,6 +1076,7 @@ jobs:
                           h=open_fixture(path,directory,rights=0x60080 if keyname in POSITIVE else 0x20080)
                           noninherited(h);require(file_identity(h,directory)==pin,'held fixture identity')
                           base_descriptor=descriptor(h);require(base_descriptor[0]==user,'exact fixture owner SID')
+                          if keyname in POSITIVE:require((pin,base_descriptor)==normalized[keyname],'normalized baseline changed before receipt')
                           objects.append(dict(name=keyname,path=path,h=h,dir=directory,pin=pin,baseline=base_descriptor))
                       require(key.read_bytes()==material and ledger.read_bytes()==b'','owner positive read controls')
                       def baseline_pin(row):
@@ -1056,7 +1105,7 @@ jobs:
                               'exact new profile');profile=True
                       require(p.raw_sid(owned)==raw and p.current_user()==user and p.observed(name,raw,user),'exact profile ownership')
                       ac=p.path_for(owned);require(ac.is_dir(),'profile storage present')
-                      base_granted=grant(base_h,base_baseline,owned,0x1200a9)
+                      base_granted=grant(base_h,base_baseline,owned,0x1200a9,'base')
                       new_dir(runtime,shared)
                       runtime_aliases,runtime_id=alias_and_pin(runtime,True)
                       exe,script=stage_runtime(runtime,script_path)
@@ -1065,7 +1114,7 @@ jobs:
                       for row in objects:
                           if row['name'] in POSITIVE:
                               # low integrity disposable positive controls; no WRITE_DAC/WRITE_OWNER granted.
-                              row['granted']=grant(row['h'],row['baseline'],owned,0x001301ff if row['dir'] else 0x0013019f)
+                              row['granted']=grant(row['h'],row['baseline'],owned,0x001301ff if row['dir'] else 0x0013019f,row['name'])
                       before=ledger.read_bytes();nonce=secrets.token_hex(16)
                       profile_base=ac.parent.parent.parent
                       env={'SystemRoot':os.environ['SystemRoot'],'WINDIR':os.environ['SystemRoot'],
@@ -1147,7 +1196,7 @@ jobs:
           '@
           $file = Join-Path $root 'public_authority_parent.py'
           [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
-          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '50cd536ffe54f4755bf3517dcb4d1a0f49015956576f7cf66a8cf94c8e52170e') { throw 'Exact source hash mismatch' }
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'cbe5e7987aadda0837a337d6767d1038cd757a71ed37c082293f9cddba10d691') { throw 'Exact source hash mismatch' }
           $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python.IndexOf('\WindowsApps\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
           & $python -I -S -B -c 'import os,sys,runpy; sys.path.insert(0,sys.argv[1]); import public_foreground_primitives as f; f.require(os.path.normcase(os.path.realpath(sys.executable))==os.path.normcase(os.path.realpath(sys.argv[2])), "selected interpreter differs"); f.native(); print("PASS_SELECTED_NATIVE_INTERPRETER", sys.executable, os.environ["EXPECTED_MACHINE"], flush=True); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root $python
@@ -1842,6 +1891,36 @@ jobs:
               require(canonical(obj)==raw,'noncanonical record')
               return obj
           
+          def ace_list(raw):
+              pos=8;out=[]
+              for _ in range(struct.unpack_from('<H',raw,4)[0]):
+                  require(pos+4<=len(raw),'ACE bounds')
+                  size=struct.unpack_from('<H',raw,pos+2)[0]
+                  require(8<=size<=len(raw)-pos,'ACE extent')
+                  out.append(raw[pos:pos+size]);pos+=size
+              return out
+          
+          def descriptor_delta(label,before,after):
+              require(label in ('base','positive_dir','positive_file'),'synthetic descriptor label')
+              def acl_summary(raw):
+                  return {'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),
+                          'ace_sha256':[hashlib.sha256(x).hexdigest() for x in ace_list(raw)]}
+              return {'fixture':label,'owner_equal':before[0]==after[0],'group_equal':before[1]==after[1],
+                      'control_before':hex(before[2]),'control_after':hex(after[2]),
+                      'control_xor':hex(before[2]^after[2]),'dacl_equal':before[3]==after[3],
+                      'dacl_before':acl_summary(before[3]),'dacl_after':acl_summary(after[3])}
+          
+          def require_normalized(before,after,confirmed):
+              # Same mechanism as previously passed public failure_probe.py:
+              # normalize only fresh disposable targets before recording their baseline.
+              # Original owner/group, ordered ACE bytes and protected/present DACL
+              # cannot change. The new baseline must be stable under exact re-write.
+              require(before[:2]==after[:2] and ace_list(before[3])==ace_list(after[3]) and
+                      before[2]&0x1004==0x1004 and after[2]&0x1004==0x1004 and
+                      (before[2]^after[2])&~0x0508==0 and after==confirmed,
+                      'fresh ACL normalization changed semantics or not stable')
+              return after
+          
           class Reservation:
               """Synthetic owner-side durable chain, not a production recovery authority."""
               def __init__(self,path,key,receipt,exclusive):
@@ -1898,6 +1977,7 @@ jobs:
               getsec=p.bind(a,'GetSecurityInfo',D,P,C.c_int,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
               control=p.bind(a,'GetSecurityDescriptorControl',B,P,C.POINTER(C.c_ushort),C.POINTER(D))
               setsec=p.bind(a,'SetSecurityInfo',D,P,C.c_int,D,P,P,P,P)
+              valid_acl=p.bind(a,'IsValidAcl',B,P)
           
               def sid_text(raw):
                   buf=C.create_string_buffer(raw,len(raw));out=P()
@@ -1953,9 +2033,31 @@ jobs:
                       raw=C.string_at(acl,size)
                       return p.raw_sid(owner),p.raw_sid(group),ctl.value&0x150c,raw
                   finally:require(not p.local_free(sd),'ACL query descriptor release')
+              def write_protected_acl(h,raw):
+                  buf=C.create_string_buffer(raw,len(raw))
+                  require(valid_acl(buf) and setsec(h,1,0x80000004,None,None,buf,None)==0,'write exact protected DACL')
               def restore(h,baseline):
-                  prior=C.create_string_buffer(baseline[3],len(baseline[3]))
-                  require(setsec(h,1,0x80000004,None,None,prior,None)==0 and descriptor(h)==baseline,'exact ACL restored')
+                  write_protected_acl(h,baseline[3])
+                  require(descriptor(h)==baseline,'exact ACL restored')
+              def normalized_fresh(h,pin,label,directory):
+                  require(label in ('base','positive_dir','positive_file') and
+                          file_identity(h,directory)==pin,'exact fresh synthetic normalization scope')
+                  before=descriptor(h)
+                  write_protected_acl(h,before[3])
+                  after=descriptor(h)
+                  print('FRESH_ACL_NORMALIZATION',json.dumps(descriptor_delta(label,before,after),sort_keys=True),flush=True)
+                  # Refuse a semantic change before any second write. Only metadata
+                  # normalization allowed here, before the receipt and reservation.
+                  require_normalized(before,after,after)
+                  write_protected_acl(h,after[3])
+                  confirmed=descriptor(h)
+                  require(file_identity(h,directory)==pin,'normalized fixture identity')
+                  return require_normalized(before,after,confirmed)
+              def normalize_new_path(path,label,directory):
+                  aliases,pin=alias_and_pin(path,directory)
+                  h=open_fixture(path,directory,rights=0x60080)
+                  try:return pin,normalized_fresh(h,pin,label,directory)
+                  finally:require(p.close(h),'normalized fresh fixture handle close')
           
               def noninherited(h):
                   flags=D();require(f.info(h,C.byref(flags)) and not flags.value&1,'noninherited fixture handle')
@@ -2073,23 +2175,16 @@ jobs:
               class Access(C.Structure):
                   _fields_=[('mask',D),('mode',C.c_int),('inherit',D),('trustee',Trustee)]
               entries=p.bind(a,'SetEntriesInAclW',D,D,C.POINTER(Access),P,C.POINTER(P))
-              def grant(h,baseline,sid,mask):
+              def grant(h,baseline,sid,mask,label):
                   old=C.create_string_buffer(baseline[3],len(baseline[3]));new=P()
                   ent=Access(mask,1,0,Trustee(None,0,0,0,sid))
                   require(entries(1,C.byref(ent),old,C.byref(new))==0 and new,'temporary synthetic grant')
                   try:
-                      require(setsec(h,1,0x80000004,None,None,new,None)==0,'apply fixture grant')
+                      require(valid_acl(new) and setsec(h,1,0x80000004,None,None,new,None)==0,'apply fixture grant')
                       now=descriptor(h)
+                      print('SYNTHETIC_GRANT_DESCRIPTOR',json.dumps(descriptor_delta(label,baseline,now),sort_keys=True),flush=True)
                       require(now[:3]==baseline[:3] and now!=baseline,'exact changed descriptor')
                       # No other ACE may change. Compare actual ordered ACE payloads.
-                      def ace_list(raw):
-                          pos=8;out=[]
-                          for _ in range(struct.unpack_from('<H',raw,4)[0]):
-                              require(pos+4<=len(raw),'ACE bounds')
-                              size=struct.unpack_from('<H',raw,pos+2)[0]
-                              require(8<=size<=len(raw)-pos,'ACE extent')
-                              out.append(raw[pos:pos+size]);pos+=size
-                          return out
                       raw=p.raw_sid(sid);extra=struct.pack('<BBHI',0,0,8+len(raw),mask)+raw
                       actual=ace_list(now[3]);require(actual.count(extra)==1,'one exact temporary ACE')
                       actual.remove(extra);require(actual==ace_list(baseline[3]),'baseline ACEs unchanged')
@@ -2141,7 +2236,7 @@ jobs:
                       base_aliases,base_id=alias_and_pin(base,True)
                       base_h=open_fixture(base,True,rights=0x60080)
                       noninherited(base_h);require(file_identity(base_h,True)==base_id,'exact base identity')
-                      base_baseline=descriptor(base_h);require(base_baseline[0]==user,'exact base owner')
+                      base_baseline=normalized_fresh(base_h,base_id,'base',True);require(base_baseline[0]==user,'exact base owner')
                       protected=base/'protected';new_dir(protected,owner_only)
                       ledger=protected/'ledger';key=protected/'key';lockpath=protected/'reservation.lock'
                       material=secrets.token_bytes(32);new_file(ledger,owner_only,b'');new_file(key,owner_only,material)
@@ -2167,7 +2262,9 @@ jobs:
                           return True
                       require(exclusive(),'initial exclusive lock')
                       positive=base/'positive';new_dir(positive,owner_only+low)
+                      normalized={'positive_dir':normalize_new_path(positive,'positive_dir',True)}
                       positive_file=positive/'positive.bin';new_file(positive_file,owner_only+low,b'positive synthetic fixture')
+                      normalized['positive_file']=normalize_new_path(positive_file,'positive_file',False)
                       # Runtime/access grants are created only after durable reservation.
                       runtime=base/'runtime'
                       paths={'lock':lock_aliases};pins={'lock':lock_id}
@@ -2177,6 +2274,7 @@ jobs:
                           h=open_fixture(path,directory,rights=0x60080 if keyname in POSITIVE else 0x20080)
                           noninherited(h);require(file_identity(h,directory)==pin,'held fixture identity')
                           base_descriptor=descriptor(h);require(base_descriptor[0]==user,'exact fixture owner SID')
+                          if keyname in POSITIVE:require((pin,base_descriptor)==normalized[keyname],'normalized baseline changed before receipt')
                           objects.append(dict(name=keyname,path=path,h=h,dir=directory,pin=pin,baseline=base_descriptor))
                       require(key.read_bytes()==material and ledger.read_bytes()==b'','owner positive read controls')
                       def baseline_pin(row):
@@ -2205,7 +2303,7 @@ jobs:
                               'exact new profile');profile=True
                       require(p.raw_sid(owned)==raw and p.current_user()==user and p.observed(name,raw,user),'exact profile ownership')
                       ac=p.path_for(owned);require(ac.is_dir(),'profile storage present')
-                      base_granted=grant(base_h,base_baseline,owned,0x1200a9)
+                      base_granted=grant(base_h,base_baseline,owned,0x1200a9,'base')
                       new_dir(runtime,shared)
                       runtime_aliases,runtime_id=alias_and_pin(runtime,True)
                       exe,script=stage_runtime(runtime,script_path)
@@ -2214,7 +2312,7 @@ jobs:
                       for row in objects:
                           if row['name'] in POSITIVE:
                               # low integrity disposable positive controls; no WRITE_DAC/WRITE_OWNER granted.
-                              row['granted']=grant(row['h'],row['baseline'],owned,0x001301ff if row['dir'] else 0x0013019f)
+                              row['granted']=grant(row['h'],row['baseline'],owned,0x001301ff if row['dir'] else 0x0013019f,row['name'])
                       before=ledger.read_bytes();nonce=secrets.token_hex(16)
                       profile_base=ac.parent.parent.parent
                       env={'SystemRoot':os.environ['SystemRoot'],'WINDIR':os.environ['SystemRoot'],
@@ -2296,7 +2394,7 @@ jobs:
           '@
           $file = Join-Path $root 'public_authority_parent.py'
           [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
-          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '50cd536ffe54f4755bf3517dcb4d1a0f49015956576f7cf66a8cf94c8e52170e') { throw 'Exact source hash mismatch' }
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'cbe5e7987aadda0837a337d6767d1038cd757a71ed37c082293f9cddba10d691') { throw 'Exact source hash mismatch' }
           $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           if ($python -isnot [string] -or -not [System.IO.Path]::IsPathRooted($python) -or $python.IndexOf('\WindowsApps\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Exact runner Python interpreter unavailable' }
           & $python -I -S -B -c 'import os,sys,runpy; sys.path.insert(0,sys.argv[1]); import public_foreground_primitives as f; f.require(os.path.normcase(os.path.realpath(sys.executable))==os.path.normcase(os.path.realpath(sys.argv[2])), "selected interpreter differs"); f.native(); print("PASS_SELECTED_NATIVE_INTERPRETER", sys.executable, os.environ["EXPECTED_MACHINE"], flush=True); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root $python
