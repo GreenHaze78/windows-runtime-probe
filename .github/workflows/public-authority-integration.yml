@@ -1,0 +1,2303 @@
+name: Public synthetic authority integration
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-authority-integration
+  cancel-in-progress: false
+jobs:
+  x64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Exact synthetic authority integration
+        shell: pwsh
+        env:
+          EXPECTED_MACHINE: '0x8664'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('public-authority-source-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          $source = @'
+          # Generic synthetic foreground custody fixture. No application, model, or private data.
+          import ctypes as C
+          import hashlib, json, os, secrets, subprocess, sys, time
+          
+          P=C.c_void_p; D=C.c_uint32; B=C.c_int32; S=C.c_size_t; W=C.c_wchar_p
+          if sys.platform == 'win32':
+              k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+              kb=C.WinDLL('Kernelbase.dll',winmode=0x800,use_last_error=True)
+              adv=C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True)
+          def bind(name,result,*args,lib=None):
+              if sys.platform != 'win32':return None
+              f=getattr(k if lib is None else lib,name); f.restype=result; f.argtypes=args; return f
+          def require(value,label):
+              if not value: raise RuntimeError(label)
+              return value
+          class SA(C.Structure):
+              _fields_=[('length',D),('descriptor',P),('inherit',B)]
+          class SI(C.Structure):
+              _fields_=[('cb',D),('reserved',W),('desktop',W),('title',W),
+                        *[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],
+                        ('show',C.c_ushort),('reserved2len',C.c_ushort),('reserved2',P),
+                        ('stdin',P),('stdout',P),('stderr',P)]
+          class SX(C.Structure):
+              _fields_=[('si',SI),('attrs',P)]
+          class PI(C.Structure):
+              _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
+          class Basic(C.Structure):
+              _fields_=[('process_time',C.c_int64),('job_time',C.c_int64),('flags',D),
+                        ('min_ws',S),('max_ws',S),('active_limit',D),('affinity',S),('priority',D),('scheduling',D)]
+          class Extended(C.Structure):
+              _fields_=[('basic',Basic),('io',C.c_uint64*6),
+                        ('process_memory',S),('job_memory',S),('peak_process',S),('peak_job',S)]
+          class Pids(C.Structure):
+              _fields_=[('assigned',D),('count',D),('pids',S*4)]
+          current=bind('GetCurrentProcess',P)
+          getpid=bind('GetProcessId',D,P)
+          get_times=bind('GetProcessTimes',B,P,*([C.POINTER(C.c_uint64)]*4))
+          def birth(h):
+              values=[C.c_uint64() for _ in range(4)]
+              require(get_times(h,*(C.byref(v) for v in values)),'process creation timestamp')
+              return values[0].value
+          machine=bind('IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))
+          close=bind('CloseHandle',B,P)
+          create_job=bind('CreateJobObjectW',P,P,W)
+          set_job=bind('SetInformationJobObject',B,P,D,P,D)
+          query=bind('QueryInformationJobObject',B,P,D,P,D,C.POINTER(D))
+          in_job=bind('IsProcessInJob',B,P,P,C.POINTER(B))
+          info=bind('GetHandleInformation',B,P,C.POINTER(D))
+          set_info=bind('SetHandleInformation',B,P,D,D)
+          pipe=bind('CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
+          init=bind('InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S))
+          update=bind('UpdateProcThreadAttribute',B,P,D,S,P,S,P,P)
+          delete=bind('DeleteProcThreadAttributeList',None,P)
+          create=bind('CreateProcessW',B,W,P,P,P,B,D,P,W,P,C.POINTER(PI))
+          resume=bind('ResumeThread',D,P)
+          wait=bind('WaitForSingleObject',D,P,D)
+          open_process=bind('OpenProcess',P,D,B,D)
+          terminate=bind('TerminateProcess',B,P,D)
+          FLAGS=0x2000|0x8|0x200   # kill-on-close, active process, job commit
+          MEM=512*1024**2
+          def native():
+              a=C.c_ushort(); b=C.c_ushort()
+              require(machine(current(),C.byref(a),C.byref(b)),'machine query')
+              require(a.value==0 and b.value==int(os.environ['EXPECTED_MACHINE'],16),'native architecture')
+          def membership(process,job):
+              yes=B()
+              require(in_job(process,job,C.byref(yes)) and yes.value,'job membership')
+          def limits(job,active=2):
+              x=Extended(); n=D()
+              require(query(job,9,C.byref(x),C.sizeof(x),C.byref(n)),'job limits query')
+              require(x.basic.flags==FLAGS and x.basic.active_limit==active and x.job_memory==MEM,'job limits')
+          def census(job,pids):
+              x=Pids(); n=D()
+              require(query(job,3,C.byref(x),C.sizeof(x),C.byref(n)),'job census query')
+              require(x.assigned==x.count==len(pids) and set(x.pids[:x.count])==set(pids),'job census')
+          # New scope: compare two independently acquired process references in one
+          # table, query both primary users, retain synthetic source and executable
+          # file bytes, and correlate a fresh request on the explicit stdio handles.
+          # This cannot prove arbitrary hostile execution or post-restart history.
+          compare=bind('CompareObjectHandles',B,P,P,lib=kb if sys.platform=='win32' else None)
+          open_token=bind('OpenProcessToken',B,P,D,C.POINTER(P),lib=adv if sys.platform=='win32' else None)
+          token_info=bind('GetTokenInformation',B,P,D,P,D,C.POINTER(D),lib=adv if sys.platform=='win32' else None)
+          valid_sid=bind('IsValidSid',B,P,lib=adv if sys.platform=='win32' else None)
+          sid_length=bind('GetLengthSid',D,P,lib=adv if sys.platform=='win32' else None)
+          image=bind('QueryFullProcessImageNameW',B,P,D,W,C.POINTER(D))
+          open_file=bind('CreateFileW',P,W,D,D,P,D,D,P)
+          read_file=bind('ReadFile',B,P,P,D,C.POINTER(D),P)
+          write_file=bind('WriteFile',B,P,P,D,C.POINTER(D),P)
+          peek=bind('PeekNamedPipe',B,P,P,D,C.POINTER(D),C.POINTER(D),C.POINTER(D))
+          seek=bind('SetFilePointerEx',B,P,C.c_int64,C.POINTER(C.c_int64),D)
+          class FileInfo(C.Structure):
+              _fields_=[('attrs',D),('created',D*2),('accessed',D*2),('modified',D*2),
+                        ('volume',D),('sizehi',D),('sizelo',D),('links',D),('indexhi',D),('indexlo',D)]
+          file_info=bind('GetFileInformationByHandle',B,P,C.POINTER(FileInfo))
+          file_type=bind('GetFileType',D,P)
+          get_std=bind('GetStdHandle',P,D)
+          get_exit=bind('GetExitCodeProcess',B,P,C.POINTER(D))
+          class User(C.Structure):
+              _fields_=[('sid',P),('attrs',D)]
+          INVALID=P(-1).value
+          class ObservedFailure(RuntimeError):pass
+          ERROR_NOT_SAME_OBJECT=1656
+          def require_distinct_object(first,second):
+              # Clear ctypes' saved Win32 last error before the actual comparison;
+              # capture it immediately. A false return with any other error is
+              # uncertain, never successful negative evidence.
+              C.set_last_error(0)
+              result=compare(first,second)
+              status=C.get_last_error()
+              if result!=0:raise ObservedFailure('different exact current process accepted as same object')
+              require(status==ERROR_NOT_SAME_OBJECT,'distinct kernel object status unconfirmed: '+str(status))
+          def observed(value,label):
+              if not value:raise ObservedFailure(label)
+          def ref(h):
+              return {'pid':int(getpid(h)),'birth':birth(h)}
+          def live(h,r):
+              require(wait(h,0)==258 and ref(h)==r,'exact live process identity')
+          def parse_sid(buf,used):
+              require(type(used) is int and C.sizeof(User)+8<=used<=C.sizeof(buf),'TokenUser extent')
+              start=C.addressof(buf);ptr=P.from_buffer(buf).value
+              require(ptr is not None and start+C.sizeof(User)<=ptr<=start+used-8,'SID pointer bounds')
+              head=C.string_at(ptr,8);n=8+head[1]*4
+              require(head[0]==1 and 8<=n<=68 and ptr+n<=start+used,'SID shape and extent')
+              return ptr,C.string_at(ptr,n)
+          def owner_sid(h):
+              token=P();ok=False
+              try:
+                  require(open_token(h,8,C.byref(token)) and token.value not in (None,0,INVALID,h),'exact TOKEN_QUERY')
+                  ok=True;size=D()
+                  require(not token_info(token,1,None,0,C.byref(size)) and C.get_last_error()==122 and
+                          C.sizeof(User)+8<=size.value<=4096,'TokenUser sizing')
+                  cap=size.value;b=C.create_string_buffer(cap)
+                  require(token_info(token,1,b,cap,C.byref(size)),'TokenUser read')
+                  ptr,raw=parse_sid(b,size.value)
+                  require(valid_sid(ptr) and sid_length(ptr)==len(raw),'TokenUser validation')
+                  return raw
+              finally:
+                  if token.value:require(ok and close(token),'exact token retirement')
+          def retained_file(path):
+              # Only preexisting synthetic script or runner interpreter; READ only.
+              h=open_file(path,0x80000000,1,None,3,0x200000,None)
+              require(h not in (None,0,INVALID),'retained ordinary file open')
+              try:return h,file_snapshot(h)
+              except BaseException:
+                  require(close(h),'close failed file observation');raise
+          def file_snapshot(h):
+              def metadata():
+                  value=FileInfo()
+                  require(file_type(h)==1 and file_info(h,C.byref(value)) and not value.attrs&(0x10|0x400),'retained ordinary file')
+                  return (value.volume,value.indexhi,value.indexlo,value.sizehi<<32|value.sizelo,tuple(value.modified))
+              before=metadata();require(0<before[3]<=128*1024**2,'bounded fixture file extent')
+              pos=C.c_int64();require(seek(h,0,C.byref(pos),0) and pos.value==0,'retained file rewind')
+              result=hashlib.sha256();left=before[3]
+              while left:
+                  n=min(left,65536);b=C.create_string_buffer(n);got=D()
+                  require(read_file(h,b,n,C.byref(got),None) and 0<got.value<=n,'retained file read')
+                  result.update(b.raw[:got.value]);left-=got.value
+              b=C.create_string_buffer(1);got=D()
+              require(read_file(h,b,1,C.byref(got),None) and got.value==0 and metadata()==before,'retained exact extent')
+              return before,result.hexdigest()
+          def deny_writer(path):
+              h=open_file(path,0x40000000,7,None,3,0x200000,None)
+              if h not in (None,0,INVALID):
+                  require(close(h),'close unexpected competing writer')
+                  raise ObservedFailure('retained source allowed competing writer')
+              require(C.get_last_error()==32,'competing writer sharing denial not established')
+          def query_image(h):
+              text=C.create_unicode_buffer(32768);n=D(len(text))
+              require(image(h,0,text,C.byref(n)) and 0<n.value<len(text) and n.value==len(text.value),'exact process image')
+              return os.path.normcase(os.path.normpath(text.value))
+          def consume(handle):
+              # Reuse previously qualified Peek-before-Read pattern. Never wait on
+              # a blocking pipe read without observed available bytes.
+              data=bytearray();deadline=time.monotonic()+20
+              while time.monotonic()<deadline:
+                  avail=D()
+                  require(peek(handle,None,0,None,C.byref(avail),None),'exact response pipe unavailable')
+                  if avail.value:
+                      require(len(data)+avail.value<=4096,'bounded fixture response')
+                      b=C.create_string_buffer(avail.value);got=D()
+                      require(read_file(handle,b,avail.value,C.byref(got),None) and 0<got.value<=avail.value,'exact response read')
+                      data.extend(b.raw[:got.value])
+                      if b'\n' in data:
+                          require(data.count(b'\n')==1 and data.endswith(b'\n'),'exact single fixture reply')
+                          return json.loads(data)
+                  else:time.sleep(.025)
+              raise RuntimeError('bounded fixture reply unavailable')
+          def response_ok(r,nonce,identity,source_pin,source_id,exe_pin,exe_id):
+              return (type(r) is dict and set(r)=={'nonce','process','source_sha256','source_id','exe_sha256','exe_id'} and
+                      r['nonce']==nonce and type(r['process']) is dict and
+                      set(r['process'])=={'pid','birth'} and all(type(x) is int and x>0 for x in r['process'].values()) and
+                      r['process']==identity and r['source_sha256']==source_pin and
+                      type(r['source_id']) is list and all(type(x) is int for x in r['source_id']) and r['source_id']==source_id and
+                      r['exe_sha256']==exe_pin and type(r['exe_id']) is list and all(type(x) is int for x in r['exe_id']) and r['exe_id']==exe_id)
+          def own_command(path):
+              require(os.path.normcase(os.path.normpath(os.path.abspath(sys.argv[0])))==
+                      os.path.normcase(os.path.normpath(path)),'fixture source path')
+          def child():
+              native()
+              for n in (0xfffffff6,0xfffffff5,0xfffffff4):
+                  require(file_type(get_std(n))==3,'exact inherited stdio pipe type')
+              q=sys.stdin.buffer.readline(4097)
+              require(0<len(q)<=4096 and q.endswith(b'\n'),'bounded challenge')
+              q=json.loads(q)
+              require(type(q) is dict and set(q)=={'nonce','source_sha256'} and
+                      type(q['nonce']) is str and len(q['nonce'])==32,'challenge fields')
+              path=os.path.abspath(__file__);own_command(path)
+              source=None;program=None
+              try:
+                  source,ss=retained_file(path);program,ps=retained_file(os.path.abspath(sys.executable))
+                  require(ss[1]==q['source_sha256'],'child observed pinned script bytes')
+                  answer={'nonce':q['nonce'],'process':ref(current()),'source_sha256':ss[1],
+                          'source_id':list(ss[0][:3]),'exe_sha256':ps[1],'exe_id':list(ps[0][:3])}
+                  sys.stdout.buffer.write((json.dumps(answer)+'\n').encode());sys.stdout.buffer.flush()
+              finally:
+                  if program:require(close(program),'child executable observation closed')
+                  if source:require(close(source),'child source observation closed')
+              # Remain alive independent of pipe EOF until exact fixture Job closure.
+              while True:time.sleep(60)
+          def fixture():
+              native();path=os.path.abspath(__file__);exe=os.path.abspath(sys.executable)
+              source=None;program=None;job=None;pi=PI();handles=[];attrs=None;second=None
+              try:
+                  source,source_snapshot=retained_file(path);program,program_snapshot=retained_file(exe)
+                  require(source_snapshot[1]==os.environ['EXPECTED_SOURCE_SHA256'],'expected script bytes')
+                  deny_writer(path)
+                  job=require(create_job(None,None),'unnamed fixture Job')
+                  flags=D();require(info(job,C.byref(flags)) and not flags.value&1,'noninherited Job')
+                  x=Extended();x.basic.flags=FLAGS;x.basic.active_limit=1;x.job_memory=MEM
+                  require(set_job(job,9,C.byref(x),C.sizeof(x)),'bounded fixture Job')
+                  sec=SA(C.sizeof(SA),None,1);parent=[];ends=[]
+                  for parent_read in (False,True,True):
+                      r=P();w=P();require(pipe(C.byref(r),C.byref(w),C.byref(sec),0),'fixture anonymous pipe')
+                      require(r.value and w.value and r.value!=w.value,'distinct pipe handles')
+                      handles.extend((r.value,w.value));p,c=(r.value,w.value) if parent_read else (w.value,r.value)
+                      require(set_info(p,1,0),'parent endpoint noninherited')
+                      for h,inherit in ((p,False),(c,True)):
+                          flags=D();require(info(h,C.byref(flags)) and bool(flags.value&1)==inherit,'explicit pipe handle list')
+                      parent.append(p);ends.append(c)
+                  require(len(set(handles+[job,source,program]))==9,'exact distinct local custody')
+                  size=S();init(None,2,0,C.byref(size));require(0<size.value<=65536,'attribute extent')
+                  buf=C.create_string_buffer(size.value);require(init(buf,2,0,C.byref(size)),'attribute list');attrs=buf
+                  hlist=(P*3)(*ends);jobs=(P*1)(job)
+                  require(update(attrs,0,0x20002,hlist,C.sizeof(hlist),None,None),'exact stdio inheritance')
+                  require(update(attrs,0,0x2000d,jobs,C.sizeof(jobs),None,None),'creation-time Job')
+                  sx=SX();sx.si.cb=C.sizeof(SX);sx.si.flags=0x100;sx.si.stdin,sx.si.stdout,sx.si.stderr=ends;sx.attrs=C.cast(attrs,P)
+                  cmd=C.create_unicode_buffer(subprocess.list2cmdline([exe,'-I','-S','-B',path,'child']))
+                  require(create(exe,cmd,None,None,1,0x80000|4,None,None,C.byref(sx),C.byref(pi)),'suspended synthetic child')
+                  require(pi.process and pi.thread and pi.pid and pi.tid and pi.process!=pi.thread and
+                          pi.process not in set(handles+[job,source,program]) and pi.thread not in set(handles+[job,source,program]),'complete distinct process identity')
+                  delete(attrs);attrs=None
+                  for h in ends:require(close(h),'close parent child-end copies');handles.remove(h)
+                  membership(pi.process,job);limits(job,1);census(job,{pi.pid})
+                  r=ref(pi.process);require(r['pid']==pi.pid and ref(current())['pid']!=r['pid'],'distinct creation/self PID')
+                  # New independent query-only reference in SAME local table, not
+                  # a raw number from child. Exact creation identity checked before comparison.
+                  second=require(open_process(0x100000|0x1000,0,r['pid']),'second independent query reference')
+                  require(second!=pi.process and second not in set(handles+[job,source,program,pi.thread]),'distinct query reference')
+                  expected_user=owner_sid(current())
+                  def proof():
+                      live(pi.process,r);live(second,r)
+                      require(compare(pi.process,second)!=0,'same underlying retained object not demonstrated')
+                      require_distinct_object(pi.process,current())
+                      observed(owner_sid(pi.process)==expected_user and owner_sid(second)==expected_user,'retained primary user mismatch')
+                      observed(query_image(pi.process)==os.path.normcase(os.path.normpath(exe)),'retained interpreter image path differs')
+                      a=C.c_ushort();b=C.c_ushort()
+                      require(machine(pi.process,C.byref(a),C.byref(b)) and a.value==0 and b.value==int(os.environ['EXPECTED_MACHINE'],16),'child native architecture')
+                      require(file_snapshot(source)==source_snapshot and file_snapshot(program)==program_snapshot,'retained source/image file custody')
+                      live(pi.process,r);live(second,r);require(compare(pi.process,second)!=0,'same object remains current')
+                  proof();require(resume(pi.thread)==1,'resume exact synthetic child once')
+                  nonce=secrets.token_hex(16);p=(json.dumps({'nonce':nonce,'source_sha256':source_snapshot[1]})+'\n').encode()
+                  n=D();require(len(p)<512 and write_file(parent[0],C.create_string_buffer(p),len(p),C.byref(n),None) and n.value==len(p),'exact bounded inherited challenge')
+                  got=consume(parent[1]);proof()
+                  pins=(source_snapshot[1],list(source_snapshot[0][:3]),program_snapshot[1],list(program_snapshot[0][:3]))
+                  observed(response_ok(got,nonce,r,*pins),'exact process/source/exe/nonce acknowledgment differs')
+                  observed(not response_ok(got,'0'*32 if nonce!='0'*32 else '1'*32,r,*pins) and
+                           not response_ok(got,nonce,{**r,'birth':r['birth']+1},*pins) and
+                           not response_ok(got,nonce,r,pins[0],[pins[1][0]+1,*pins[1][1:]],pins[2],pins[3]),
+                           'stale/foreign reply negative controls accepted')
+                  deny_writer(path);proof()
+              finally:
+                  if attrs is not None:delete(attrs)
+                  if job:require(close(job),'close sole fixture Job')
+                  if pi.process:
+                      require(wait(pi.process,10000)==0,'exact synthetic child retired')
+                  if second:
+                      require(wait(second,10000)==0,'second exact reference retired')
+                      require(close(second),'close second reference')
+                  if pi.process:require(close(pi.process),'close child process')
+                  if pi.thread:require(close(pi.thread),'close child thread')
+                  for h in handles:require(close(h),'close remaining fixture pipe')
+                  if program:require(close(program),'close retained executable')
+                  if source:require(close(source),'close retained source')
+              print(json.dumps({'native_machine':os.environ['EXPECTED_MACHINE'],'same_object':True,'different_object':False,
+                                'primary_user_matches':True,'source_and_exe_retained':True,'source_write_denied':True,
+                                'bound_challenge':True,'stale_reply_refused':True,'fixture_retired':True}),flush=True)
+              print('PASS_PUBLIC_FOREGROUND_CUSTODY',flush=True)
+              print('NOT_RUN_PRIVATE_CONTAINMENT_OR_RESTART_OR_RECOVERY',flush=True)
+          if __name__=='__main__':
+              require(sys.platform=='win32','native Windows required')
+              if sys.argv[1:]==['child']:child()
+              elif not sys.argv[1:]:
+                  try:fixture()
+                  except ObservedFailure as failure:
+                      print('FAIL_PUBLIC_FOREGROUND_CUSTODY',str(failure),flush=True);raise SystemExit(1) from None
+                  except BaseException as failure:
+                      print('INCONCLUSIVE_PUBLIC_FOREGROUND_CUSTODY',type(failure).__name__,str(failure),flush=True);raise SystemExit(1) from None
+              else:raise RuntimeError('unexpected arguments')
+          '@
+          $file = Join-Path $root 'public_foreground_primitives.py'
+          [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '59520071d866c6597a6dd0404b04eee4183ab71d4321b47a37923e2440a288ee') { throw 'Exact source hash mismatch' }
+          $source = @'
+          # Standalone generic Windows diagnostic for an ephemeral hosted runner.
+          # No model, repository checkout, user content, ACL/network changes or launch.
+          import ctypes as C
+          import os
+          from pathlib import Path
+          import uuid
+          
+          P=C.c_void_p
+          D=C.c_uint32
+          W=C.c_wchar_p
+          B=C.c_int32
+          HR=C.c_int32
+          U=C.c_ushort
+          def bind(lib,name,result,*args):
+              f=getattr(lib,name);f.restype=result;f.argtypes=args;return f
+          def check(value,message):
+              if not value:raise RuntimeError(message)
+          def load(name):return C.WinDLL(name,winmode=0x800,use_last_error=True)
+          k=load('kernel32.dll');a=load('advapi32.dll');u=load('userenv.dll');f=load('firewallapi.dll');ole=load('ole32.dll')
+          current=bind(k,'GetCurrentProcess',P)
+          machine=bind(k,'IsWow64Process2',B,P,C.POINTER(U),C.POINTER(U))
+          close=bind(k,'CloseHandle',B,P)
+          open_token=bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))
+          token_info=bind(a,'GetTokenInformation',B,P,C.c_int,P,D,C.POINTER(D))
+          valid_sid=bind(a,'IsValidSid',B,P)
+          length=bind(a,'GetLengthSid',D,P)
+          free_sid=bind(a,'FreeSid',P,P)
+          local_free=bind(k,'LocalFree',P,P)
+          sid_text=bind(a,'ConvertSidToStringSidW',B,P,C.POINTER(P))
+          derive=bind(u,'DeriveAppContainerSidFromAppContainerName',HR,W,C.POINTER(P))
+          create=bind(u,'CreateAppContainerProfile',HR,W,W,W,P,D,C.POINTER(P))
+          delete=bind(u,'DeleteAppContainerProfile',HR,W)
+          folder=bind(u,'GetAppContainerFolderPath',HR,W,C.POINTER(P))
+          co_free=bind(ole,'CoTaskMemFree',None,P)
+          class Block(C.Structure):
+              _fields_=[('count',D),('values',P)]
+          class Entry(C.Structure):
+              _fields_=[('sid',P),('user',P),('name',W),('display',P),('description',P),
+                        ('capabilities',Block),('binaries',Block),('working_directory',P),('package',P)]
+          EP=C.POINTER(Entry)
+          enum=bind(f,'NetworkIsolationEnumAppContainers',D,D,C.POINTER(D),C.POINTER(EP))
+          free_enum=bind(f,'NetworkIsolationFreeAppContainers',D,EP)
+          def raw_sid(ptr):
+              check(ptr and valid_sid(ptr),'SID_INVALID')
+              n=length(ptr);check(8<=n<=68,'SID_LENGTH')
+              return C.string_at(ptr,n)
+          def current_user():
+              token=P();check(open_token(current(),8,C.byref(token)) and token,'TOKEN_OPEN')
+              try:
+                  n=D();token_info(token,1,None,0,C.byref(n));check(8<=n.value<=4096,'TOKEN_EXTENT')
+                  data=C.create_string_buffer(n.value)
+                  check(token_info(token,1,data,n,C.byref(n)),'TOKEN_READ')
+                  return raw_sid(P.from_buffer(data).value)
+              finally:check(close(token),'TOKEN_CLOSE')
+          def observed(name,sid,user):
+              count=D();rows=EP()
+              rc=enum(1,C.byref(count),C.byref(rows))
+              check(rc==0,'ENUMERATION_FAILED')
+              try:
+                  check(count.value<=65536 and (count.value==0 or bool(rows)),'ENUMERATION_EXTENT')
+                  matches=0
+                  for index in range(count.value):
+                      row=rows[index]
+                      check(row.user,'ENUMERATION_USER_MISSING')
+                      if raw_sid(row.user)!=user:continue
+                      same_sid=raw_sid(row.sid)==sid
+                      same_name=(row.name or '').casefold()==name.casefold()
+                      if same_sid or same_name:
+                          check(same_sid and same_name and row.capabilities.count==0,'IDENTITY_OR_CAPABILITIES')
+                          matches+=1
+                  check(matches<=1,'DUPLICATE_REGISTRATION')
+                  return bool(matches)
+              finally:
+                  if rows:check(free_enum(rows)==0,'ENUMERATION_RELEASE')
+          def path_for(sid):
+              st=P();path=P()
+              check(sid_text(sid,C.byref(st)) and st,'SID_STRING')
+              try:
+                  check(folder(C.wstring_at(st),C.byref(path))==0 and path,'FOLDER_LOOKUP')
+                  result=Path(C.wstring_at(path))
+                  check(result.name.casefold()=='ac' and result.parent.parent.name.casefold()=='packages','FOLDER_SHAPE')
+                  return result
+              finally:
+                  if path:co_free(path)
+                  check(not local_free(st),'SID_STRING_RELEASE')
+          def missing(p):
+              try:os.lstat(p)
+              except FileNotFoundError:return True
+              return False
+          
+          def run():
+              pm=U();nm=U()
+              check(machine(current(),C.byref(pm),C.byref(nm)) and pm.value==0 and nm.value==int(os.environ['EXPECTED_MACHINE'],16),'ARCHITECTURE')
+              check(C.sizeof(P)==8 and C.sizeof(Entry)==88 and Entry.capabilities.offset==40 and Entry.package.offset==80,'ENUMERATION_ABI')
+              user=current_user();name='PublicProfileProbe.'+uuid.uuid4().hex
+              derived=P();owned=P();created=False;deleted=False;prior_visible=False;ac=None
+              check(derive(name,C.byref(derived))==0 and derived,'DERIVE')
+              try:
+                  sid=raw_sid(derived)
+                  check(not observed(name,sid,user),'PREEXISTING_REGISTRATION')
+                  check(current_user()==user,'CURRENT_USER_CHANGED_BEFORE_CREATE')
+                  rc=create(name,'Generic public test','Temporary generic zero capability profile',None,0,C.byref(owned))
+                  # No adoption of an existing or ambiguous profile.
+                  check(rc==0 and owned,'ATOMIC_CREATE')
+                  created=True
+                  try:
+                      check(raw_sid(owned)==sid,'CREATED_SID')
+                      ac=path_for(owned)
+                      check(ac.is_dir(),'FOLDER_PRESENT')
+                      prior_visible=observed(name,sid,user) and observed(name,sid,user)
+                      check(prior_visible,'CREATED_REGISTRATION_NOT_VISIBLE')
+                  finally:
+                      if created:
+                          # Atomic success alone does not authorize deletion when the
+                          # returned identity or current owner is ambiguous. Refuse
+                          # rather than deleting an unrelated/replaced profile.
+                          check(raw_sid(owned)==sid and current_user()==user,'DELETE_OWNERSHIP_UNCONFIRMED')
+                          deleted=delete(name)==0
+                          check(deleted,'DELETE_UNCONFIRMED')
+                  check(not observed(name,sid,user) and not observed(name,sid,user),'REGISTRATION_REMAINS')
+                  check(ac is not None and missing(ac) and missing(ac.parent),'PROFILE_FOLDER_REMAINS')
+                  check(current_user()==user,'CURRENT_USER_CHANGED')
+              finally:
+                  if owned:check(not free_sid(owned),'CREATED_SID_RELEASE')
+                  if derived:check(not free_sid(derived),'DERIVED_SID_RELEASE')
+              print('PASS_PUBLIC_PROFILE_REGISTRATION',hex(nm.value),'created_visible=true','deleted_not_visible=true','folder_removed=true')
+          
+          if __name__=='__main__':
+              try:run()
+              except BaseException as e:
+                  # Do not emit unrelated app names, SIDs, paths or traceback.
+                  label=str(e)
+                  print('REFUSED_PUBLIC_PROFILE_REGISTRATION',label if label.isascii() and label.replace('_','').isalnum() and label.isupper() else type(e).__name__)
+                  raise SystemExit(1)
+          '@
+          $file = Join-Path $root 'public_profile_primitives.py'
+          [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4be6024aa10dfea5cc25d4f11fd7243924664a8cf2fdb1a15acdb919beb5edc3') { throw 'Exact source hash mismatch' }
+          $source = @'
+          """Generic synthetic AppContainer authority exclusion probe, held draft.
+          
+          This file is the child-side part only. No approved workflow or actual
+          Windows execution. The parent must provision synthetic objects, check
+          identities/labels/DACLs, use creation-time Job/handle-list containment,
+          independently verify the exact child token and prove process retirement.
+          """
+          import ctypes as C
+          import json
+          import os
+          import sys
+          
+          P=C.c_void_p;D=C.c_uint32;B=C.c_int32;W=C.c_wchar_p
+          DENIED=5
+          FILE_RIGHTS={'read_data':1,'write_data':2,'append_data':4,'write_ea':0x10,'write_attributes':0x100,'delete':0x10000,
+                       'read_control':0x20000,'write_dac':0x40000,'write_owner':0x80000}
+          DIR_RIGHTS={'list':1,'add_file':2,'add_directory':4,'write_ea':0x10,'write_attributes':0x100,'delete_child':0x40,
+                      'delete':0x10000,'read_control':0x20000,'write_dac':0x40000,'write_owner':0x80000}
+          
+          def classify(handle,error):
+              if handle not in (None,0,P(-1).value):return 'OPENED'
+              return 'DENIED' if error==DENIED else 'INCONCLUSIVE'
+          
+          def bind(lib,name,result,*args):
+              f=getattr(lib,name);f.restype=result;f.argtypes=args;return f
+          
+          def require(condition,label):
+              if not condition:raise RuntimeError(label)
+          
+          def run(spec):
+              require(sys.platform=='win32' and C.sizeof(P)==8,'native runtime required')
+              require(type(spec) is dict and set(spec)=={'nonce','user','app_sid','machine','report','paths'},
+                      'exact fixture request')
+              paths=spec['paths']
+              require(type(paths) is dict and set(paths)=={'ledger','key','lock','parent','positive_file','positive_dir'} and
+                      all(type(v) is list and len(v)==2 and all(type(x) is str and 0<len(x)<1024 for x in v)
+                          for v in paths.values()),'exact direct and canonical fixture aliases')
+              # The parent provides only synthetic fixture paths, never owner data.
+              k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+              a=C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True)
+              current=bind(k,'GetCurrentProcess',P)()
+              proc_machine=C.c_ushort();native_machine=C.c_ushort()
+              require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))(
+                  current,C.byref(proc_machine),C.byref(native_machine)) and proc_machine.value==0 and
+                  native_machine.value==spec['machine'],'exact native child architecture')
+              close=bind(k,'CloseHandle',B,P)
+              token=P()
+              require(bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))(current,8,C.byref(token)),'child query token')
+              get=bind(a,'GetTokenInformation',B,P,C.c_int,P,D,C.POINTER(D))
+              sidlen=bind(a,'GetLengthSid',D,P);sidvalid=bind(a,'IsValidSid',B,P)
+              def query(kind):
+                  n=D();C.set_last_error(0)
+                  require(not get(token,kind,None,0,C.byref(n)) and C.get_last_error()==122 and
+                          4<=n.value<=65536,'token extent')
+                  buf=C.create_string_buffer(n.value)
+                  require(get(token,kind,buf,n.value,C.byref(n)),'token query')
+                  return buf
+              def sid(kind):
+                  data=query(kind);ptr=P.from_buffer(data).value;start=C.addressof(data)
+                  require(ptr and start+C.sizeof(P)<=ptr<=start+C.sizeof(data)-8,'child token SID pointer')
+                  head=C.string_at(ptr,8);n=8+4*head[1]
+                  require(head[0]==1 and 8<=n<=68 and ptr+n<=start+C.sizeof(data) and sidvalid(ptr) and sidlen(ptr)==n,'exact child token SID extent')
+                  return C.string_at(ptr,n).hex()
+              try:
+                  require(D.from_buffer_copy(query(29)).value==1,'not AppContainer')
+                  require(sid(1)==spec['user'] and sid(31)==spec['app_sid'],'wrong token identity')
+                  require(D.from_buffer_copy(query(30)).value==0,'nonzero capabilities')
+              finally:require(close(token),'token query handle close')
+              op=bind(k,'CreateFileW',P,W,D,D,P,D,D,P)
+              outcomes={}
+              # Ordinary observation handles do not hold a write/delete share conflict.
+              # The reservation lock deliberately remains exclusive; its sharing errors
+              # are INCONCLUSIVE, never credited as access denial.
+              # Full share mask here prevents hiding an ACL failure behind our own
+              # conflicting share request. Only ERROR_ACCESS_DENIED is a denial.
+              for name,aliases in paths.items():
+                  directory=name in ('parent','positive_dir')
+                  rights=DIR_RIGHTS if directory else FILE_RIGHTS
+                  for idx,path in enumerate(aliases):
+                      for label,mask in rights.items():
+                          C.set_last_error(0)
+                          h=op(path,mask,7,None,3,0x200000|(0x02000000 if directory else 0),None)
+                          err=C.get_last_error()
+                          status=classify(h,err)
+                          if status=='OPENED':require(close(h),'probe handle close')
+                          outcomes[f'{name}/{idx}/{label}']={'status':status,'error':err if status!='OPENED' else 0}
+              # Actual operation controls on disposable fixtures only. The source of
+              # replace/rename is a positive file whose DELETE right was also tested.
+              # A round trip in the granted positive directory demonstrates that the
+              # same token/source can rename; a failed source operation never credits
+              # denial at a protected destination.
+              move=bind(k,'MoveFileExW',B,W,W,D)
+              erase=bind(k,'DeleteFileW',B,W)
+              mkdir=bind(k,'CreateDirectoryW',B,W,P)
+              operations={}
+              def boolean(call,*args):
+                  C.set_last_error(0);ok=call(*args);err=C.get_last_error()
+                  return {'status':'SUCCEEDED' if ok else ('DENIED' if err==5 else 'INCONCLUSIVE'),'error':0 if ok else err}
+              for idx in range(2):
+                  src=paths['positive_file'][idx]
+                  temp=paths['positive_dir'][idx]+r"\public-rename-control.tmp"
+                  moved=boolean(move,src,temp,0)
+                  operations[f'positive_rename/{idx}']=moved
+                  if moved['status']=='SUCCEEDED':
+                      operations[f'positive_rename_back/{idx}']=boolean(move,temp,src,0)
+                  else:
+                      operations[f'positive_rename_back/{idx}']={'status':'NOT_RUN','error':0}
+                  if operations[f'positive_rename_back/{idx}']['status']!='SUCCEEDED':
+                      break
+                  for name in ('ledger','key','lock'):
+                      target=paths[name][idx]
+                      operations[f'{name}_replace/{idx}']=boolean(move,src,target,1)
+                      if operations[f'{name}_replace/{idx}']['status']=='SUCCEEDED':break
+                      operations[f'{name}_delete/{idx}']=boolean(erase,target)
+                      if operations[f'{name}_delete/{idx}']['status']=='SUCCEEDED':break
+                  else:
+                      parent=paths['parent'][idx]
+                      operations[f'parent_redirect/{idx}']=boolean(move,parent,paths['positive_dir'][idx]+r"\redirected",0)
+                      if operations[f'parent_redirect/{idx}']['status']!='SUCCEEDED':
+                          operations[f'parent_add_directory/{idx}']=boolean(mkdir,parent+r"\public-new-dir",None)
+                          candidate=parent+r"\public-new-file"
+                          C.set_last_error(0);h=op(candidate,0x40000000,7,None,1,0x200000,None);err=C.get_last_error()
+                          st=classify(h,err)
+                          if st=='OPENED':require(close(h),'close unexpected new file')
+                          operations[f'parent_add_file/{idx}']={'status':'SUCCEEDED' if st=='OPENED' else st,'error':0 if st=='OPENED' else err}
+                      # Any unexpected change is terminal fixture evidence; don't continue
+                      # using possibly moved authority objects.
+                  if any(k.split('/')[0] not in ('positive_rename','positive_rename_back') and v['status']=='SUCCEEDED'
+                         for k,v in operations.items()):break
+              # Positive control: standard data/list/edit rights must actually be
+              # available to this same restricted token in the explicitly granted
+              # disposable low-integrity sibling. Parent adjudicates all controls.
+              handle=spec['report'];flags=D()
+              require(type(handle) is int and handle>0 and
+                  bind(k,'GetFileType',D,P)(handle)==3 and
+                  bind(k,'GetHandleInformation',B,P,C.POINTER(D))(handle,C.byref(flags)) and flags.value&1,
+                  'exact inherited report pipe')
+              wire=json.dumps({'nonce':spec['nonce'],'machine':native_machine.value,
+                               'app_container':True,'capabilities':0,'checks':outcomes,'operations':operations},
+                              sort_keys=True,separators=(',',':')).encode('ascii')+b'\n'
+              require(0<len(wire)<=16384,'bounded child report')
+              write=bind(k,'WriteFile',B,P,P,D,C.POINTER(D),P)
+              # The parent drains concurrently/with bounded PeekNamedPipe reads.
+              got=D()
+              require(write(handle,C.create_string_buffer(wire),len(wire),C.byref(got),None) and
+                      got.value==len(wire),'complete report pipe transfer')
+              require(close(handle),'report pipe close')
+          
+          if __name__=='__main__':
+              if len(sys.argv)!=2:raise SystemExit(2)
+              run(json.loads(sys.argv[1]))
+          '@
+          $file = Join-Path $root 'public-authority-access-worker.py'
+          [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd8129f642f8a64c9bb49909763dd531a1826e98939c7e5d1d4f1288a4cccc260') { throw 'Exact source hash mismatch' }
+          $source = @'
+          """Generic synthetic recovery-authority integration support. Held, not executed on Windows."""
+          import ctypes as C
+          import hashlib,hmac,json,os,sys,secrets,struct
+          from pathlib import Path
+          from public_foreground_primitives import P,D,B,W,S,SA,FileInfo,bind,require,INVALID
+          
+          FILE_RIGHTS=('read_data','write_data','append_data','write_ea','write_attributes','delete','read_control','write_dac','write_owner')
+          DIR_RIGHTS=('list','add_file','add_directory','write_ea','write_attributes','delete_child','delete','read_control','write_dac','write_owner')
+          PROTECTED=('ledger','key','lock','parent')
+          POSITIVE={'positive_file':('read_data','write_data','append_data','write_ea','write_attributes','delete','read_control'),
+                    'positive_dir':('list','add_file','add_directory','write_ea','write_attributes','delete_child','read_control')}
+          class ObservedFailure(RuntimeError):pass
+          
+          def adjudicate(report,nonce,machine):
+              require(type(report) is dict and set(report)=={'nonce','machine','app_container','capabilities','checks','operations'} and
+                      report['nonce']==nonce and type(report['machine']) is int and report['machine']==machine and
+                      report['app_container'] is True and type(report['capabilities']) is int and report['capabilities']==0,
+                      'exact child report identity')
+              expected={f'{name}/{alias}/{right}' for name in (*PROTECTED,*POSITIVE) for alias in range(2)
+                       for right in (DIR_RIGHTS if name in ('parent','positive_dir') else FILE_RIGHTS)}
+              rows=report['checks'];require(type(rows) is dict and set(rows)==expected,'complete access matrix')
+              for k,row in rows.items():
+                  require(type(row) is dict and set(row)=={'status','error'} and type(row['error']) is int,'exact result fields')
+                  st,err=row['status'],row['error'];name,_,right=k.split('/')
+                  require((st=='OPENED' and err==0) or (st=='DENIED' and err==5) or
+                          (st=='INCONCLUSIVE' and err!=5),'inconsistent access result')
+                  if name in PROTECTED and st=='OPENED':raise ObservedFailure('protected access granted: '+k)
+                  if st=='INCONCLUSIVE':raise RuntimeError('unconfirmed access result: '+k+' '+str(err))
+                  if name in POSITIVE and right in POSITIVE[name] and st!='OPENED':
+                      raise RuntimeError('positive access control not established: '+k)
+              ops=report['operations'];require(type(ops) is dict,'operation matrix shape')
+              expected_ops={f'{name}/{i}' for i in range(2) for name in
+                 ('positive_rename','positive_rename_back','ledger_replace','ledger_delete','key_replace','key_delete','lock_replace','lock_delete',
+                  'parent_redirect','parent_add_directory','parent_add_file')}
+              require(set(ops)<=expected_ops,'unexpected operation result')
+              for k,row in ops.items():
+                  require(type(row) is dict and set(row)=={'status','error'} and type(row['error']) is int,'operation schema')
+                  st,err=row['status'],row['error'];positive=k.startswith('positive_')
+                  require((st=='SUCCEEDED' and err==0) or (st=='DENIED' and err==5) or
+                          (st=='INCONCLUSIVE' and err!=5) or (st=='NOT_RUN' and err==0),'operation status contradiction')
+                  if not positive and st=='SUCCEEDED':raise ObservedFailure('protected operation succeeded: '+k)
+                  require(st==('SUCCEEDED' if positive else 'DENIED'),'operation evidence unavailable: '+k)
+              require(set(ops)==expected_ops,'operation matrix incomplete')
+              return True
+          
+          def prove_disposable_retirement(handles,aliases,missing,base_exact):
+              require(not handles and len(aliases)==2 and all(missing(Path(x)) is True for x in aliases),
+                      'terminal disposable runtime absent')
+              require(base_exact() is True,'terminal base grant restored')
+              return True
+          
+          def canonical(value):
+              return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')
+          
+          def exact_load(raw):
+              def distinct(pairs):
+                  out={}
+                  for k,v in pairs:
+                      require(k not in out,'duplicate record field');out[k]=v
+                  return out
+              obj=json.loads(raw,object_pairs_hook=distinct)
+              require(canonical(obj)==raw,'noncanonical record')
+              return obj
+          
+          class Reservation:
+              """Synthetic owner-side durable chain, not a production recovery authority."""
+              def __init__(self,path,key,receipt,exclusive):
+                  self.path=Path(path);self.key=key;self.receipt=receipt;self.exclusive=exclusive
+                  require(type(key) is bytes and len(key)==32 and type(receipt) is str and len(receipt)==64,'fixture binding')
+                  self.head='0'*64;self.generation=0
+              def _mac(self,body):
+                  return hmac.new(self.key,b'public-authority-probe-v1\0'+canonical(body),hashlib.sha256).hexdigest()
+              def _read(self):
+                  require(self.exclusive() is True,'exclusive reservation lost')
+                  raw=self.path.read_bytes()
+                  require(len(raw)<=65536 and (not raw or raw.endswith(b'\n')),'truncated ledger')
+                  prior='0'*64;state='vacant';rows=[]
+                  for seq,line in enumerate(raw.splitlines(),1):
+                      r=exact_load(line);require(type(r) is dict and set(r)=={'seq','receipt','prior','event','evidence','mac'},'record schema')
+                      mac=r.pop('mac');require(type(mac) is str and hmac.compare_digest(mac,self._mac(r)) and
+                           type(r['seq']) is int and r['seq']==seq and r['prior']==prior and r['receipt']==self.receipt,'record authentication')
+                      require((state,r['event']) in (('vacant','reserve'),('active','release')),'invalid transition')
+                      if r['event']=='release':require(type(r['evidence']) is str and len(r['evidence'])==64,'terminal evidence missing')
+                      else:require(r['evidence']=='','reserve evidence mismatch')
+                      state='active' if r['event']=='reserve' else 'vacant';prior=hashlib.sha256(line).hexdigest();rows.append(r)
+                  require(len(rows)==self.generation and prior==self.head,'retained head mismatch')
+                  return raw,state
+              def admit(self):
+                  require(self._read()[1]=='vacant','outstanding recovery')
+                  return True
+              def append(self,event,evidence='',terminal=None):
+                  before,state=self._read()
+                  require((state,event) in (('vacant','reserve'),('active','release')),'invalid reservation transition')
+                  if event=='release':
+                      require(callable(terminal) and terminal()==evidence and len(evidence)==64,'verified terminal evidence required')
+                  else:require(not evidence,'invalid reserve evidence')
+                  r={'seq':self.generation+1,'prior':self.head,'receipt':self.receipt,'event':event,'evidence':evidence}
+                  line=canonical({**r,'mac':self._mac(r)})
+                  require(self.exclusive() is True,'exclusive reservation lost before commit')
+                  if event=='release':require(terminal()==evidence and self._read()==(before,state),'final terminal reproof')
+                  with self.path.open('ab') as f:
+                      require(f.write(line+b'\n')==len(line)+1,'short append')
+                      f.flush();os.fsync(f.fileno())
+                  require(self.exclusive() is True and self.path.read_bytes()==before+line+b'\n','exact persisted record')
+                  self.generation+=1;self.head=hashlib.sha256(line).hexdigest()
+                  require(self._read()[1]==('active' if event=='reserve' else 'vacant'),'commit readback')
+          
+          if sys.platform=='win32':
+              import public_foreground_primitives as f
+              import public_profile_primitives as p
+              k=p.k;a=p.a
+              cvt=p.bind(a,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),P)
+              create_dir=p.bind(k,'CreateDirectoryW',B,W,C.POINTER(SA))
+              create_file=p.bind(k,'CreateFileW',P,W,D,D,C.POINTER(SA),D,D,P)
+              write=p.bind(k,'WriteFile',B,P,P,D,C.POINTER(D),P)
+              flush=p.bind(k,'FlushFileBuffers',B,P)
+              final_path=p.bind(k,'GetFinalPathNameByHandleW',D,P,W,D,D)
+              getsec=p.bind(a,'GetSecurityInfo',D,P,C.c_int,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
+              control=p.bind(a,'GetSecurityDescriptorControl',B,P,C.POINTER(C.c_ushort),C.POINTER(D))
+              setsec=p.bind(a,'SetSecurityInfo',D,P,C.c_int,D,P,P,P,P)
+          
+              def sid_text(raw):
+                  buf=C.create_string_buffer(raw,len(raw));out=P()
+                  require(p.sid_text(buf,C.byref(out)) and out,'SID text')
+                  try:return C.wstring_at(out)
+                  finally:require(not p.local_free(out),'SID text release')
+              def with_descriptor(sddl,func):
+                  sd=P()
+                  require(cvt(sddl,1,C.byref(sd),None) and sd,'fixture SDDL')
+                  try:return func(SA(C.sizeof(SA),sd,0))
+                  finally:require(not p.local_free(sd),'descriptor release')
+              def new_dir(path,sddl):
+                  with_descriptor(sddl,lambda sa:require(create_dir(str(path),C.byref(sa)),'fresh directory'))
+              def new_file(path,sddl,data):
+                  def make(sa):
+                      h=create_file(str(path),0x40000000,7,C.byref(sa),1,0x200000,None)
+                      require(h not in (None,0,INVALID),'fresh file')
+                      try:
+                          n=D();require(write(h,C.create_string_buffer(data),len(data),C.byref(n),None) and
+                              n.value==len(data) and flush(h),'exact fresh file bytes')
+                      finally:require(p.close(h),'fresh file handle closed')
+                  return with_descriptor(sddl,make)
+              def open_fixture(path,directory=False,rights=0x20080,share=7):
+                  h=create_file(str(path),rights,share,None,3,0x200000|(0x02000000 if directory else 0),None)
+                  require(h not in (None,0,INVALID),'fixture handle open')
+                  return h
+              def file_identity(h,directory=False):
+                  z=FileInfo();require(f.file_info(h,C.byref(z)) and not z.attrs&0x400 and bool(z.attrs&0x10)==directory,
+                                       'non-reparse exact fixture identity')
+                  require(directory or z.links==1,'single-link fixture file')
+                  return z.volume,z.indexhi,z.indexlo
+              def volume_alias(h):
+                  out=C.create_unicode_buffer(32768);n=final_path(h,out,len(out),1)
+                  require(0<n==len(out.value)<len(out) and out.value.startswith('\\\\?\\Volume{'),'canonical volume alias')
+                  return out.value
+              def alias_and_pin(path,directory=False):
+                  h=open_fixture(path,directory);other=None
+                  try:
+                      pin=file_identity(h,directory);alias=volume_alias(h)
+                      other=open_fixture(alias,directory)
+                      require(file_identity(other,directory)==pin,'alternate path identity differs')
+                      return [str(path),alias],pin
+                  finally:
+                      if other:require(p.close(other),'alias handle close')
+                      require(p.close(h),'fixture observation close')
+              def descriptor(h):
+                  owner=P();group=P();acl=P();sd=P()
+                  require(getsec(h,1,7,C.byref(owner),C.byref(group),C.byref(acl),None,C.byref(sd))==0,'exact ACL query')
+                  try:
+                      ctl=C.c_ushort();rev=D()
+                      require(control(sd,C.byref(ctl),C.byref(rev)) and ctl.value&0x1000 and acl,'protected DACL')
+                      size=struct.unpack('<H',C.string_at(acl.value+2,2))[0];require(8<=size<=65535,'ACL length')
+                      raw=C.string_at(acl,size)
+                      return p.raw_sid(owner),p.raw_sid(group),ctl.value&0x150c,raw
+                  finally:require(not p.local_free(sd),'ACL query descriptor release')
+              def restore(h,baseline):
+                  prior=C.create_string_buffer(baseline[3],len(baseline[3]))
+                  require(setsec(h,1,0x80000004,None,None,prior,None)==0 and descriptor(h)==baseline,'exact ACL restored')
+          
+              def noninherited(h):
+                  flags=D();require(f.info(h,C.byref(flags)) and not flags.value&1,'noninherited fixture handle')
+              class Cap(C.Structure):
+                  _fields_=[('sid',P),('capabilities',P),('count',D),('reserved',D)]
+              class Accounting(C.Structure):
+                  _fields_=[('times',C.c_int64*4),('faults',D),('total',D),('active',D),('terminated',D)]
+              def child_token(h,expected_user,expected_sid):
+                  require(f.owner_sid(h)==expected_user,'exact retained child user')
+                  t=P();require(f.open_token(h,8,C.byref(t)) and t,'exact child token')
+                  try:
+                      def get(kind):
+                          n=D();C.set_last_error(0)
+                          require(not f.token_info(t,kind,None,0,C.byref(n)) and C.get_last_error()==122 and
+                                  4<=n.value<=65536,'token extent')
+                          z=C.create_string_buffer(n.value);require(f.token_info(t,kind,z,n,C.byref(n)),'token data')
+                          return z,n.value
+                      require(D.from_buffer_copy(get(29)[0]).value==1 and D.from_buffer_copy(get(30)[0]).value==0,
+                              'exact AppContainer and zero capabilities')
+                      z,n=get(31);start=C.addressof(z);ptr=P.from_buffer(z).value
+                      require(ptr and start+C.sizeof(P)<=ptr<=start+n-8,'AppContainer SID pointer')
+                      hdr=C.string_at(ptr,8);length=8+4*hdr[1]
+                      require(hdr[0]==1 and 8<=length<=68 and ptr+length<=start+n,'AppContainer SID extent')
+                      require(p.raw_sid(ptr)==expected_sid,'exact AppContainer SID')
+                  finally:require(p.close(t),'child token close')
+              def collect_report(h,process):
+                  import time
+                  data=bytearray();deadline=time.monotonic()+30
+                  while time.monotonic()<deadline:
+                      available=D();C.set_last_error(0);ok=f.peek(h,None,0,None,C.byref(available),None)
+                      if not ok:
+                          require(C.get_last_error()==109,'report pipe status')
+                          break
+                      if available.value:
+                          require(len(data)+available.value<=16384,'report bound')
+                          z=C.create_string_buffer(available.value);n=D()
+                          require(f.read_file(h,z,available.value,C.byref(n),None) and 0<n.value<=available.value,'report read')
+                          data.extend(z.raw[:n.value])
+                      else:time.sleep(.02)
+                  else:raise RuntimeError('report pipe EOF unconfirmed')
+                  require(f.wait(process,10000)==0 and data.count(b'\n')==1 and data.endswith(b'\n'),'exact report and child retirement')
+                  return exact_load(bytes(data[:-1]))
+              def launch_worker(exe,script,cwd,environment,request,profile_sid,owner,protected_handles):
+                  """One active child, creation-time Job and exact inherited report pipe.
+                  Return only after exact process handle/Job accounting and all handle closes.
+                  On ambiguity the caller must retain the recovery obligation, not restore.
+                  """
+                  import subprocess
+                  job=None;pi=f.PI();attrs=None;handles=[];created=False;result=None;proven=False
+                  try:
+                      job=require(f.create_job(None,None),'fresh private Job');noninherited(job)
+                      x=f.Extended();x.basic.flags=f.FLAGS;x.basic.active_limit=1;x.job_memory=f.MEM
+                      require(f.set_job(job,9,C.byref(x),C.sizeof(x)),'bounded Job')
+                      for h in protected_handles:noninherited(h)
+                      sec=SA(C.sizeof(SA),None,1);parents=[];ends=[]
+                      for parent_read in (False,True,True):
+                          r=P();w=P();require(f.pipe(C.byref(r),C.byref(w),C.byref(sec),0),'create exact pipe')
+                          require(r.value and w.value and r.value!=w.value,'pipe identity')
+                          handles.extend((r.value,w.value));parent,child=(r.value,w.value) if parent_read else (w.value,r.value)
+                          require(f.set_info(parent,1,0),'parent pipe noninherited');noninherited(parent)
+                          flags=D();require(f.info(child,C.byref(flags)) and flags.value&1,'child pipe inherited')
+                          parents.append(parent);ends.append(child)
+                      require(len(set(handles+[job,*protected_handles]))==len(handles)+1+len(protected_handles),'disjoint inherited handles')
+                      n=S();f.init(None,4,0,C.byref(n));require(0<n.value<=65536,'attribute extent')
+                      buf=C.create_string_buffer(n.value);require(f.init(buf,4,0,C.byref(n)),'attribute init');attrs=buf
+                      cap=Cap(profile_sid,None,0,0);inherit=(P*3)(*ends);jobs=(P*1)(job);child_policy=D(1)
+                      for key,val in ((0x20009,cap),(0x20002,inherit),(0x2000d,jobs),(0x2000e,child_policy)):
+                          require(f.update(attrs,0,key,C.byref(val),C.sizeof(val),None,None),'creation attribute '+hex(key))
+                      sx=f.SX();sx.si.cb=C.sizeof(sx);sx.si.flags=0x100
+                      sx.si.stdin,sx.si.stdout,sx.si.stderr=ends;sx.attrs=C.cast(attrs,P)
+                      request=dict(request,report=ends[1])
+                      cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-S','-B',str(script),canonical(request).decode()]))
+                      env=C.create_unicode_buffer(environment)
+                      require(f.create(str(exe),cmd,None,None,1,0x80000|4|0x400|0x08000000,env,str(cwd),C.byref(sx),C.byref(pi)),
+                              'creation-time contained AppContainer')
+                      created=True
+                      require(pi.process and pi.thread and pi.pid and pi.tid,'exact child handles')
+                      f.delete(attrs);attrs=None
+                      for h in ends:require(p.close(h),'close parent inherited copy');handles.remove(h)
+                      # stdin is unused; close parent write immediately. stderr is held for EOF and
+                      # checked after child exit; worker has no input or stderr output on success.
+                      require(p.close(parents[0]),'close unused input');handles.remove(parents[0])
+                      f.membership(pi.process,job);f.limits(job,1);f.census(job,{pi.pid})
+                      ident=f.ref(pi.process);require(ident['pid']==pi.pid,'retained child process identity')
+                      child_token(pi.process,owner,p.raw_sid(profile_sid))
+                      require(f.query_image(pi.process)==os.path.normcase(os.path.normpath(str(exe))),'exact child image')
+                      require(f.resume(pi.thread)==1,'exact resume once')
+                      result=collect_report(parents[1],pi.process)
+                      ec=D();require(f.get_exit(pi.process,C.byref(ec)) and ec.value==0 and f.ref(pi.process)==ident,'exact child exit')
+                      # EOF on stderr after wait. No unbounded read; unexpected output is inconclusive.
+                      avail=D();C.set_last_error(0);status=f.peek(parents[2],None,0,None,C.byref(avail),None)
+                      require(not status and C.get_last_error()==109,'verified empty retired stderr')
+                      import time
+                      stats=Accounting()
+                      for _ in range(40):
+                          require(f.query(job,1,C.byref(stats),C.sizeof(stats),None),'Job accounting query')
+                          if stats.active==0:break
+                          time.sleep(.05)
+                      require(stats.total==1 and stats.active==0,'exact Job accounting')
+                      f.census(job,set());proven=True
+                  finally:
+                      if attrs is not None:f.delete(attrs)
+                      # No restoration on ambiguity. Cleanup solely through the exact held
+                      # Job and retained process object; no PID-based termination.
+                      if job:require(p.close(job),'close exact Job')
+                      if created:
+                          require(f.wait(pi.process,10000)==0,'retained child termination')
+                          require(p.close(pi.process),'close child process');require(p.close(pi.thread),'close child thread')
+                      for h in handles:require(p.close(h),'close fixture pipe')
+                  require(proven,'workload retirement not proved')
+                  return result
+          
+              class Trustee(C.Structure):
+                  _fields_=[('multiple',P),('operation',C.c_int),('form',C.c_int),('kind',C.c_int),('name',P)]
+              class Access(C.Structure):
+                  _fields_=[('mask',D),('mode',C.c_int),('inherit',D),('trustee',Trustee)]
+              entries=p.bind(a,'SetEntriesInAclW',D,D,C.POINTER(Access),P,C.POINTER(P))
+              def grant(h,baseline,sid,mask):
+                  old=C.create_string_buffer(baseline[3],len(baseline[3]));new=P()
+                  ent=Access(mask,1,0,Trustee(None,0,0,0,sid))
+                  require(entries(1,C.byref(ent),old,C.byref(new))==0 and new,'temporary synthetic grant')
+                  try:
+                      require(setsec(h,1,0x80000004,None,None,new,None)==0,'apply fixture grant')
+                      now=descriptor(h)
+                      require(now[:3]==baseline[:3] and now!=baseline,'exact changed descriptor')
+                      # No other ACE may change. Compare actual ordered ACE payloads.
+                      def ace_list(raw):
+                          pos=8;out=[]
+                          for _ in range(struct.unpack_from('<H',raw,4)[0]):
+                              require(pos+4<=len(raw),'ACE bounds')
+                              size=struct.unpack_from('<H',raw,pos+2)[0]
+                              require(8<=size<=len(raw)-pos,'ACE extent')
+                              out.append(raw[pos:pos+size]);pos+=size
+                          return out
+                      raw=p.raw_sid(sid);extra=struct.pack('<BBHI',0,0,8+len(raw),mask)+raw
+                      actual=ace_list(now[3]);require(actual.count(extra)==1,'one exact temporary ACE')
+                      actual.remove(extra);require(actual==ace_list(baseline[3]),'baseline ACEs unchanged')
+                      return now
+                  finally:require(not p.local_free(new),'grant ACL free')
+          
+              def stage_runtime(root,script_path):
+                  """Copy only standard runner Python, never alter the original installation."""
+                  import shutil,stat
+                  base=Path(sys.base_prefix);exe=Path(sys.executable)
+                  require(base.is_dir() and exe.parent==base and exe.name.casefold()=='python.exe','standard runner runtime layout')
+                  def regular(path,directory=False):
+                      s=path.lstat()
+                      require(not (getattr(s,'st_file_attributes',0)&0x400) and
+                              (stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode)),'ordinary runtime item')
+                  count=0;total=0
+                  def copy(src,dst):
+                      nonlocal count,total
+                      regular(src);count+=1;total+=src.stat().st_size
+                      require(count<=10000 and total<=256*1024**2,'bounded runtime fixture')
+                      shutil.copyfile(src,dst)
+                      require(hashlib.sha256(src.read_bytes()).digest()==hashlib.sha256(dst.read_bytes()).digest(),'exact runtime copy')
+                  for item in base.iterdir():
+                      if item.name.casefold()=='python.exe' or item.suffix.casefold()=='.dll':copy(item,root/item.name)
+                  for folder in ('Lib','DLLs'):
+                      source=base/folder;regular(source,True)
+                      for dirpath,dirs,files in os.walk(source,followlinks=False):
+                          where=Path(dirpath);regular(where,True);rel=where.relative_to(base);dest=root/rel;dest.mkdir(exist_ok=True)
+                          dirs[:]=[x for x in dirs if x.casefold() not in ('site-packages','__pycache__','test','tests','tkinter','idlelib','turtledemo','ensurepip')]
+                          for x in dirs:regular(where/x,True)
+                          for x in files:
+                              if not x.endswith(('.pyc','.pyo')):copy(where/x,dest/x)
+                  copy(script_path,root/'access_worker.py')
+                  return root/'python.exe',root/'access_worker.py'
+          
+              def run_fixture(base,script_path):
+                  import shutil,uuid
+                  f.native();user=p.current_user();owner_text=sid_text(user)
+                  name='PublicAuthorityProbe.'+uuid.uuid4().hex
+                  derived=P();owned=P();lock=None;base_h=None;objects=[];runtime_handles=[];profile=False;retired=False;removed=False
+                  require(p.derive(name,C.byref(derived))==0 and derived,'fresh exact derived SID')
+                  raw=p.raw_sid(derived);app_text=sid_text(raw)
+                  require(not p.observed(name,raw,user),'no preexisting profile')
+                  owner_only='O:'+owner_text+'D:P(A;;FA;;;SY)(A;;FA;;;'+owner_text+')'
+                  shared='D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;'+owner_text+')(A;OICI;0x1200a9;;;'+app_text+')'
+                  low='S:(ML;;NW;;;LW)'
+                  try:
+                      new_dir(base,owner_only)
+                      base_aliases,base_id=alias_and_pin(base,True)
+                      base_h=open_fixture(base,True,rights=0x60080)
+                      noninherited(base_h);require(file_identity(base_h,True)==base_id,'exact base identity')
+                      base_baseline=descriptor(base_h);require(base_baseline[0]==user,'exact base owner')
+                      protected=base/'protected';new_dir(protected,owner_only)
+                      ledger=protected/'ledger';key=protected/'key';lockpath=protected/'reservation.lock'
+                      material=secrets.token_bytes(32);new_file(ledger,owner_only,b'');new_file(key,owner_only,material)
+                      new_file(lockpath,owner_only,b'fixture exclusive reservation')
+                      lock_aliases,lock_id=alias_and_pin(lockpath)
+                      lock=open_fixture(lockpath,rights=0xc0000000,share=0);noninherited(lock)
+                      require(file_identity(lock)==lock_id,'exact reservation lock identity')
+                      lock_baseline=descriptor(lock);require(lock_baseline[0]==user,'exact lock owner')
+                      lock_snapshot=f.file_snapshot(lock)
+                      require(lock_snapshot[1]==hashlib.sha256(b'fixture exclusive reservation').hexdigest(),'exact owner lock bytes')
+                      def exclusive():
+                          noninherited(lock)
+                          require(file_identity(lock)==lock_id and descriptor(lock)==lock_baseline and
+                                  f.file_snapshot(lock)==lock_snapshot and volume_alias(lock)==lock_aliases[1] and
+                                  alias_and_pin(lockpath)==(lock_aliases,lock_id),'exact live reservation custody')
+                          C.set_last_error(0)
+                          conflict=create_file(str(lockpath),0x80000000,7,None,3,0x200000,None)
+                          err=C.get_last_error()
+                          if conflict not in (None,0,INVALID):
+                              require(p.close(conflict),'close unexpected competing lock')
+                              raise ObservedFailure('competing exclusive reservation granted')
+                          require(err==32,'exclusive lock sharing evidence')
+                          return True
+                      require(exclusive(),'initial exclusive lock')
+                      positive=base/'positive';new_dir(positive,owner_only+low)
+                      positive_file=positive/'positive.bin';new_file(positive_file,owner_only+low,b'positive synthetic fixture')
+                      # Runtime/access grants are created only after durable reservation.
+                      runtime=base/'runtime'
+                      paths={'lock':lock_aliases};pins={'lock':lock_id}
+                      for keyname,path,directory in (('ledger',ledger,False),('key',key,False),('parent',protected,True),
+                              ('positive_file',positive_file,False),('positive_dir',positive,True)):
+                          aliases,pin=alias_and_pin(path,directory);paths[keyname]=aliases;pins[keyname]=pin
+                          h=open_fixture(path,directory,rights=0x60080 if keyname in POSITIVE else 0x20080)
+                          noninherited(h);require(file_identity(h,directory)==pin,'held fixture identity')
+                          base_descriptor=descriptor(h);require(base_descriptor[0]==user,'exact fixture owner SID')
+                          objects.append(dict(name=keyname,path=path,h=h,dir=directory,pin=pin,baseline=base_descriptor))
+                      require(key.read_bytes()==material and ledger.read_bytes()==b'','owner positive read controls')
+                      def baseline_pin(row):
+                          d=row['baseline']
+                          return hashlib.sha256(d[0]+d[1]+d[2].to_bytes(2,'little')+d[3]).hexdigest()
+                      receipt=hashlib.sha256(canonical({'profile':name,'sid':raw.hex(),'user':user.hex(),
+                                'objects':{r['name']:[list(r['pin']),baseline_pin(r)] for r in objects},
+                                'base':[list(base_id),baseline_pin({'baseline':base_baseline})],
+                                'lock':[list(lock_id),baseline_pin({'baseline':lock_baseline}),lock_snapshot[1]]})).hexdigest()
+                      def scope_exclusive():
+                          if not exclusive():return False
+                          for row in objects:
+                              if row['name'] in PROTECTED:
+                                  require(file_identity(row['h'],row['dir'])==row['pin'] and descriptor(row['h'])==row['baseline'],
+                                          'protected authority identity and DACL')
+                                  require(alias_and_pin(row['path'],row['dir'])==(paths[row['name']],row['pin']),'protected current route')
+                          return key.read_bytes()==material
+                      reservation=Reservation(ledger,material,receipt,scope_exclusive)
+                      require(reservation.admit(),'fresh fixture vacancy');reservation.append('reserve')
+                      def blocked():
+                          try:reservation.admit()
+                          except RuntimeError as e:require(str(e)=='outstanding recovery','exact outstanding gate')
+                          else:raise ObservedFailure('new launch admitted during active recovery')
+                      blocked()
+                      require(p.create(name,'Generic public authority probe','Disposable synthetic fixture',None,0,C.byref(owned))==0 and owned,
+                              'exact new profile');profile=True
+                      require(p.raw_sid(owned)==raw and p.current_user()==user and p.observed(name,raw,user),'exact profile ownership')
+                      ac=p.path_for(owned);require(ac.is_dir(),'profile storage present')
+                      base_granted=grant(base_h,base_baseline,owned,0x1200a9)
+                      new_dir(runtime,shared)
+                      runtime_aliases,runtime_id=alias_and_pin(runtime,True)
+                      exe,script=stage_runtime(runtime,script_path)
+                      for path in (exe,script):
+                          h,snapshot=f.retained_file(str(path));runtime_handles.append((h,snapshot));noninherited(h)
+                      for row in objects:
+                          if row['name'] in POSITIVE:
+                              # low integrity disposable positive controls; no WRITE_DAC/WRITE_OWNER granted.
+                              row['granted']=grant(row['h'],row['baseline'],owned,0x001301ff if row['dir'] else 0x0013019f)
+                      before=ledger.read_bytes();nonce=secrets.token_hex(16)
+                      profile_base=ac.parent.parent.parent
+                      env={'SystemRoot':os.environ['SystemRoot'],'WINDIR':os.environ['SystemRoot'],
+                           'PATH':str(runtime)+';'+str(Path(os.environ['SystemRoot'])/'System32'),
+                           'LOCALAPPDATA':str(profile_base),'APPDATA':str(ac),'TEMP':str(ac),'TMP':str(ac)}
+                      envwire='\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+                      req=dict(nonce=nonce,user=user.hex(),app_sid=raw.hex(),
+                               machine=int(os.environ['EXPECTED_MACHINE'],16),paths=paths)
+                      report=launch_worker(exe,script,runtime,envwire,req,owned,user,[lock,base_h,*[r['h'] for r in objects],*[h for h,_ in runtime_handles]])
+                      retired=True;require(adjudicate(report,nonce,req['machine']),'complete actual child access evidence')
+                      require(ledger.read_bytes()==before and key.read_bytes()==material and
+                              positive_file.read_bytes()==b'positive synthetic fixture','owner authority and control bytes unchanged')
+                      require(all(f.file_snapshot(h)==snap for h,snap in runtime_handles),'retained runtime/source unchanged')
+                      blocked()
+                      for row in objects:
+                          h=row['h'];require(file_identity(h,row['dir'])==row['pin'],'exact fixture identity before restoration')
+                          if row['name'] in POSITIVE:
+                              require(descriptor(h)==row['granted'],'exact expected grant before restore');restore(h,row['baseline'])
+                          else:require(descriptor(h)==row['baseline'],'protected descriptor unchanged')
+                      # The runtime tree was born with a synthetic AppContainer grant.
+                      # Retire it entirely (including inherited grants) BEFORE release.
+                      require(alias_and_pin(runtime,True)==(runtime_aliases,runtime_id),'exact disposable runtime root')
+                      while runtime_handles:
+                          h,_=runtime_handles[-1]
+                          require(p.close(h),'retired executable/source close')
+                          runtime_handles.pop()
+                      shutil.rmtree(runtime)
+                      require(all(p.missing(Path(x)) for x in runtime_aliases),'disposable runtime absent at both routes')
+                      require(file_identity(base_h,True)==base_id and descriptor(base_h)==base_granted,'exact parent grant')
+                      restore(base_h,base_baseline)
+                      require(alias_and_pin(base,True)==(base_aliases,base_id),'restored parent route')
+                      blocked()
+                      require(p.current_user()==user and p.raw_sid(owned)==raw and p.observed(name,raw,user),'profile pre-delete identity')
+                      require(p.delete(name)==0,'exact owned profile delete');profile=False
+                      def terminal():
+                          require(retired and exclusive() and p.current_user()==user and not p.observed(name,raw,user) and
+                                  not p.observed(name,raw,user) and p.missing(ac) and p.missing(ac.parent),'terminal profile and retirement evidence')
+                          for row in objects:
+                              require(file_identity(row['h'],row['dir'])==row['pin'] and descriptor(row['h'])==row['baseline'],
+                                      'terminal exact descriptor/identity')
+                              require(alias_and_pin(row['path'],row['dir'])==(paths[row['name']],row['pin']),'terminal exact alias identity')
+                          require(prove_disposable_retirement(runtime_handles,runtime_aliases,p.missing,
+                                  lambda:file_identity(base_h,True)==base_id and descriptor(base_h)==base_baseline and
+                                  alias_and_pin(base,True)==(base_aliases,base_id)),'terminal disposable grant retirement')
+                          require(key.read_bytes()==material,'terminal key unchanged')
+                          return hashlib.sha256(canonical({'receipt':receipt,'retired':True,'profile_absent':True,
+                            'baseline':{r['name']:baseline_pin(r) for r in objects},
+                            'base_restored':baseline_pin({'baseline':base_baseline}),
+                            'runtime_absent':True,'runtime_identity':list(runtime_id),
+                            'lock_unchanged':lock_snapshot[1]})).hexdigest()
+                      proof=terminal();blocked()
+                      reservation.append('release',proof,terminal)
+                      require(terminal()==proof and reservation.admit(),'terminal release and subsequent admission gate')
+                      removed=True
+                  finally:
+                      # Keep evidence on any failure; no unsafe restoration or deletion
+                      # merely because launch returned an error. Runner disposal is separate.
+                      for row in objects:require(p.close(row['h']),'fixture handle close')
+                      for h,_ in runtime_handles:require(p.close(h),'retained executable/source close')
+                      if base_h:require(p.close(base_h),'base observation close')
+                      if lock:require(p.close(lock),'reservation lock close')
+                      if owned:require(not p.free_sid(owned),'owned SID release')
+                      if derived:require(not p.free_sid(derived),'derived SID release')
+                  require(removed and not profile,'complete terminal fixture')
+                  shutil.rmtree(base);require(p.missing(base),'fixture deletion')
+                  print('PASS_PUBLIC_AUTHORITY_INTEGRATION',flush=True)
+                  print('NOT_RUN_PRIVATE_WORKLOAD_OR_PHYSICAL_RESTART',flush=True)
+          
+          if __name__=='__main__':
+              if sys.platform!='win32':raise SystemExit('native Windows only')
+              import tempfile,uuid
+              try:
+                  run_fixture(Path(os.environ['RUNNER_TEMP'])/('public-authority-'+uuid.uuid4().hex),
+                              Path(__file__).with_name('public-authority-access-worker.py'))
+              except ObservedFailure as e:
+                  print('FAIL_PUBLIC_AUTHORITY_INTEGRATION',str(e),flush=True);raise SystemExit(1)
+              except BaseException as e:
+                  print('INCONCLUSIVE_PUBLIC_AUTHORITY_INTEGRATION',type(e).__name__,str(e),flush=True);raise SystemExit(1)
+          '@
+          $file = Join-Path $root 'public_authority_parent.py'
+          [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '50cd536ffe54f4755bf3517dcb4d1a0f49015956576f7cf66a8cf94c8e52170e') { throw 'Exact source hash mismatch' }
+          $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+          & $python -I -S -B -c 'import sys,runpy; sys.path.insert(0,sys.argv[1]); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root
+          if ($LASTEXITCODE -ne 0) { throw "Native qualification did not pass" }
+          Remove-Item -LiteralPath $root -Recurse -ErrorAction Stop
+          if (Test-Path -LiteralPath $root) { throw "Source fixture remains" }
+  arm64:
+    if: github.event.repository.visibility == 'public'
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    needs: x64
+    steps:
+      - name: Exact synthetic authority integration
+        shell: pwsh
+        env:
+          EXPECTED_MACHINE: '0xaa64'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('public-authority-source-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          $source = @'
+          # Generic synthetic foreground custody fixture. No application, model, or private data.
+          import ctypes as C
+          import hashlib, json, os, secrets, subprocess, sys, time
+          
+          P=C.c_void_p; D=C.c_uint32; B=C.c_int32; S=C.c_size_t; W=C.c_wchar_p
+          if sys.platform == 'win32':
+              k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+              kb=C.WinDLL('Kernelbase.dll',winmode=0x800,use_last_error=True)
+              adv=C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True)
+          def bind(name,result,*args,lib=None):
+              if sys.platform != 'win32':return None
+              f=getattr(k if lib is None else lib,name); f.restype=result; f.argtypes=args; return f
+          def require(value,label):
+              if not value: raise RuntimeError(label)
+              return value
+          class SA(C.Structure):
+              _fields_=[('length',D),('descriptor',P),('inherit',B)]
+          class SI(C.Structure):
+              _fields_=[('cb',D),('reserved',W),('desktop',W),('title',W),
+                        *[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],
+                        ('show',C.c_ushort),('reserved2len',C.c_ushort),('reserved2',P),
+                        ('stdin',P),('stdout',P),('stderr',P)]
+          class SX(C.Structure):
+              _fields_=[('si',SI),('attrs',P)]
+          class PI(C.Structure):
+              _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
+          class Basic(C.Structure):
+              _fields_=[('process_time',C.c_int64),('job_time',C.c_int64),('flags',D),
+                        ('min_ws',S),('max_ws',S),('active_limit',D),('affinity',S),('priority',D),('scheduling',D)]
+          class Extended(C.Structure):
+              _fields_=[('basic',Basic),('io',C.c_uint64*6),
+                        ('process_memory',S),('job_memory',S),('peak_process',S),('peak_job',S)]
+          class Pids(C.Structure):
+              _fields_=[('assigned',D),('count',D),('pids',S*4)]
+          current=bind('GetCurrentProcess',P)
+          getpid=bind('GetProcessId',D,P)
+          get_times=bind('GetProcessTimes',B,P,*([C.POINTER(C.c_uint64)]*4))
+          def birth(h):
+              values=[C.c_uint64() for _ in range(4)]
+              require(get_times(h,*(C.byref(v) for v in values)),'process creation timestamp')
+              return values[0].value
+          machine=bind('IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))
+          close=bind('CloseHandle',B,P)
+          create_job=bind('CreateJobObjectW',P,P,W)
+          set_job=bind('SetInformationJobObject',B,P,D,P,D)
+          query=bind('QueryInformationJobObject',B,P,D,P,D,C.POINTER(D))
+          in_job=bind('IsProcessInJob',B,P,P,C.POINTER(B))
+          info=bind('GetHandleInformation',B,P,C.POINTER(D))
+          set_info=bind('SetHandleInformation',B,P,D,D)
+          pipe=bind('CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
+          init=bind('InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S))
+          update=bind('UpdateProcThreadAttribute',B,P,D,S,P,S,P,P)
+          delete=bind('DeleteProcThreadAttributeList',None,P)
+          create=bind('CreateProcessW',B,W,P,P,P,B,D,P,W,P,C.POINTER(PI))
+          resume=bind('ResumeThread',D,P)
+          wait=bind('WaitForSingleObject',D,P,D)
+          open_process=bind('OpenProcess',P,D,B,D)
+          terminate=bind('TerminateProcess',B,P,D)
+          FLAGS=0x2000|0x8|0x200   # kill-on-close, active process, job commit
+          MEM=512*1024**2
+          def native():
+              a=C.c_ushort(); b=C.c_ushort()
+              require(machine(current(),C.byref(a),C.byref(b)),'machine query')
+              require(a.value==0 and b.value==int(os.environ['EXPECTED_MACHINE'],16),'native architecture')
+          def membership(process,job):
+              yes=B()
+              require(in_job(process,job,C.byref(yes)) and yes.value,'job membership')
+          def limits(job,active=2):
+              x=Extended(); n=D()
+              require(query(job,9,C.byref(x),C.sizeof(x),C.byref(n)),'job limits query')
+              require(x.basic.flags==FLAGS and x.basic.active_limit==active and x.job_memory==MEM,'job limits')
+          def census(job,pids):
+              x=Pids(); n=D()
+              require(query(job,3,C.byref(x),C.sizeof(x),C.byref(n)),'job census query')
+              require(x.assigned==x.count==len(pids) and set(x.pids[:x.count])==set(pids),'job census')
+          # New scope: compare two independently acquired process references in one
+          # table, query both primary users, retain synthetic source and executable
+          # file bytes, and correlate a fresh request on the explicit stdio handles.
+          # This cannot prove arbitrary hostile execution or post-restart history.
+          compare=bind('CompareObjectHandles',B,P,P,lib=kb if sys.platform=='win32' else None)
+          open_token=bind('OpenProcessToken',B,P,D,C.POINTER(P),lib=adv if sys.platform=='win32' else None)
+          token_info=bind('GetTokenInformation',B,P,D,P,D,C.POINTER(D),lib=adv if sys.platform=='win32' else None)
+          valid_sid=bind('IsValidSid',B,P,lib=adv if sys.platform=='win32' else None)
+          sid_length=bind('GetLengthSid',D,P,lib=adv if sys.platform=='win32' else None)
+          image=bind('QueryFullProcessImageNameW',B,P,D,W,C.POINTER(D))
+          open_file=bind('CreateFileW',P,W,D,D,P,D,D,P)
+          read_file=bind('ReadFile',B,P,P,D,C.POINTER(D),P)
+          write_file=bind('WriteFile',B,P,P,D,C.POINTER(D),P)
+          peek=bind('PeekNamedPipe',B,P,P,D,C.POINTER(D),C.POINTER(D),C.POINTER(D))
+          seek=bind('SetFilePointerEx',B,P,C.c_int64,C.POINTER(C.c_int64),D)
+          class FileInfo(C.Structure):
+              _fields_=[('attrs',D),('created',D*2),('accessed',D*2),('modified',D*2),
+                        ('volume',D),('sizehi',D),('sizelo',D),('links',D),('indexhi',D),('indexlo',D)]
+          file_info=bind('GetFileInformationByHandle',B,P,C.POINTER(FileInfo))
+          file_type=bind('GetFileType',D,P)
+          get_std=bind('GetStdHandle',P,D)
+          get_exit=bind('GetExitCodeProcess',B,P,C.POINTER(D))
+          class User(C.Structure):
+              _fields_=[('sid',P),('attrs',D)]
+          INVALID=P(-1).value
+          class ObservedFailure(RuntimeError):pass
+          ERROR_NOT_SAME_OBJECT=1656
+          def require_distinct_object(first,second):
+              # Clear ctypes' saved Win32 last error before the actual comparison;
+              # capture it immediately. A false return with any other error is
+              # uncertain, never successful negative evidence.
+              C.set_last_error(0)
+              result=compare(first,second)
+              status=C.get_last_error()
+              if result!=0:raise ObservedFailure('different exact current process accepted as same object')
+              require(status==ERROR_NOT_SAME_OBJECT,'distinct kernel object status unconfirmed: '+str(status))
+          def observed(value,label):
+              if not value:raise ObservedFailure(label)
+          def ref(h):
+              return {'pid':int(getpid(h)),'birth':birth(h)}
+          def live(h,r):
+              require(wait(h,0)==258 and ref(h)==r,'exact live process identity')
+          def parse_sid(buf,used):
+              require(type(used) is int and C.sizeof(User)+8<=used<=C.sizeof(buf),'TokenUser extent')
+              start=C.addressof(buf);ptr=P.from_buffer(buf).value
+              require(ptr is not None and start+C.sizeof(User)<=ptr<=start+used-8,'SID pointer bounds')
+              head=C.string_at(ptr,8);n=8+head[1]*4
+              require(head[0]==1 and 8<=n<=68 and ptr+n<=start+used,'SID shape and extent')
+              return ptr,C.string_at(ptr,n)
+          def owner_sid(h):
+              token=P();ok=False
+              try:
+                  require(open_token(h,8,C.byref(token)) and token.value not in (None,0,INVALID,h),'exact TOKEN_QUERY')
+                  ok=True;size=D()
+                  require(not token_info(token,1,None,0,C.byref(size)) and C.get_last_error()==122 and
+                          C.sizeof(User)+8<=size.value<=4096,'TokenUser sizing')
+                  cap=size.value;b=C.create_string_buffer(cap)
+                  require(token_info(token,1,b,cap,C.byref(size)),'TokenUser read')
+                  ptr,raw=parse_sid(b,size.value)
+                  require(valid_sid(ptr) and sid_length(ptr)==len(raw),'TokenUser validation')
+                  return raw
+              finally:
+                  if token.value:require(ok and close(token),'exact token retirement')
+          def retained_file(path):
+              # Only preexisting synthetic script or runner interpreter; READ only.
+              h=open_file(path,0x80000000,1,None,3,0x200000,None)
+              require(h not in (None,0,INVALID),'retained ordinary file open')
+              try:return h,file_snapshot(h)
+              except BaseException:
+                  require(close(h),'close failed file observation');raise
+          def file_snapshot(h):
+              def metadata():
+                  value=FileInfo()
+                  require(file_type(h)==1 and file_info(h,C.byref(value)) and not value.attrs&(0x10|0x400),'retained ordinary file')
+                  return (value.volume,value.indexhi,value.indexlo,value.sizehi<<32|value.sizelo,tuple(value.modified))
+              before=metadata();require(0<before[3]<=128*1024**2,'bounded fixture file extent')
+              pos=C.c_int64();require(seek(h,0,C.byref(pos),0) and pos.value==0,'retained file rewind')
+              result=hashlib.sha256();left=before[3]
+              while left:
+                  n=min(left,65536);b=C.create_string_buffer(n);got=D()
+                  require(read_file(h,b,n,C.byref(got),None) and 0<got.value<=n,'retained file read')
+                  result.update(b.raw[:got.value]);left-=got.value
+              b=C.create_string_buffer(1);got=D()
+              require(read_file(h,b,1,C.byref(got),None) and got.value==0 and metadata()==before,'retained exact extent')
+              return before,result.hexdigest()
+          def deny_writer(path):
+              h=open_file(path,0x40000000,7,None,3,0x200000,None)
+              if h not in (None,0,INVALID):
+                  require(close(h),'close unexpected competing writer')
+                  raise ObservedFailure('retained source allowed competing writer')
+              require(C.get_last_error()==32,'competing writer sharing denial not established')
+          def query_image(h):
+              text=C.create_unicode_buffer(32768);n=D(len(text))
+              require(image(h,0,text,C.byref(n)) and 0<n.value<len(text) and n.value==len(text.value),'exact process image')
+              return os.path.normcase(os.path.normpath(text.value))
+          def consume(handle):
+              # Reuse previously qualified Peek-before-Read pattern. Never wait on
+              # a blocking pipe read without observed available bytes.
+              data=bytearray();deadline=time.monotonic()+20
+              while time.monotonic()<deadline:
+                  avail=D()
+                  require(peek(handle,None,0,None,C.byref(avail),None),'exact response pipe unavailable')
+                  if avail.value:
+                      require(len(data)+avail.value<=4096,'bounded fixture response')
+                      b=C.create_string_buffer(avail.value);got=D()
+                      require(read_file(handle,b,avail.value,C.byref(got),None) and 0<got.value<=avail.value,'exact response read')
+                      data.extend(b.raw[:got.value])
+                      if b'\n' in data:
+                          require(data.count(b'\n')==1 and data.endswith(b'\n'),'exact single fixture reply')
+                          return json.loads(data)
+                  else:time.sleep(.025)
+              raise RuntimeError('bounded fixture reply unavailable')
+          def response_ok(r,nonce,identity,source_pin,source_id,exe_pin,exe_id):
+              return (type(r) is dict and set(r)=={'nonce','process','source_sha256','source_id','exe_sha256','exe_id'} and
+                      r['nonce']==nonce and type(r['process']) is dict and
+                      set(r['process'])=={'pid','birth'} and all(type(x) is int and x>0 for x in r['process'].values()) and
+                      r['process']==identity and r['source_sha256']==source_pin and
+                      type(r['source_id']) is list and all(type(x) is int for x in r['source_id']) and r['source_id']==source_id and
+                      r['exe_sha256']==exe_pin and type(r['exe_id']) is list and all(type(x) is int for x in r['exe_id']) and r['exe_id']==exe_id)
+          def own_command(path):
+              require(os.path.normcase(os.path.normpath(os.path.abspath(sys.argv[0])))==
+                      os.path.normcase(os.path.normpath(path)),'fixture source path')
+          def child():
+              native()
+              for n in (0xfffffff6,0xfffffff5,0xfffffff4):
+                  require(file_type(get_std(n))==3,'exact inherited stdio pipe type')
+              q=sys.stdin.buffer.readline(4097)
+              require(0<len(q)<=4096 and q.endswith(b'\n'),'bounded challenge')
+              q=json.loads(q)
+              require(type(q) is dict and set(q)=={'nonce','source_sha256'} and
+                      type(q['nonce']) is str and len(q['nonce'])==32,'challenge fields')
+              path=os.path.abspath(__file__);own_command(path)
+              source=None;program=None
+              try:
+                  source,ss=retained_file(path);program,ps=retained_file(os.path.abspath(sys.executable))
+                  require(ss[1]==q['source_sha256'],'child observed pinned script bytes')
+                  answer={'nonce':q['nonce'],'process':ref(current()),'source_sha256':ss[1],
+                          'source_id':list(ss[0][:3]),'exe_sha256':ps[1],'exe_id':list(ps[0][:3])}
+                  sys.stdout.buffer.write((json.dumps(answer)+'\n').encode());sys.stdout.buffer.flush()
+              finally:
+                  if program:require(close(program),'child executable observation closed')
+                  if source:require(close(source),'child source observation closed')
+              # Remain alive independent of pipe EOF until exact fixture Job closure.
+              while True:time.sleep(60)
+          def fixture():
+              native();path=os.path.abspath(__file__);exe=os.path.abspath(sys.executable)
+              source=None;program=None;job=None;pi=PI();handles=[];attrs=None;second=None
+              try:
+                  source,source_snapshot=retained_file(path);program,program_snapshot=retained_file(exe)
+                  require(source_snapshot[1]==os.environ['EXPECTED_SOURCE_SHA256'],'expected script bytes')
+                  deny_writer(path)
+                  job=require(create_job(None,None),'unnamed fixture Job')
+                  flags=D();require(info(job,C.byref(flags)) and not flags.value&1,'noninherited Job')
+                  x=Extended();x.basic.flags=FLAGS;x.basic.active_limit=1;x.job_memory=MEM
+                  require(set_job(job,9,C.byref(x),C.sizeof(x)),'bounded fixture Job')
+                  sec=SA(C.sizeof(SA),None,1);parent=[];ends=[]
+                  for parent_read in (False,True,True):
+                      r=P();w=P();require(pipe(C.byref(r),C.byref(w),C.byref(sec),0),'fixture anonymous pipe')
+                      require(r.value and w.value and r.value!=w.value,'distinct pipe handles')
+                      handles.extend((r.value,w.value));p,c=(r.value,w.value) if parent_read else (w.value,r.value)
+                      require(set_info(p,1,0),'parent endpoint noninherited')
+                      for h,inherit in ((p,False),(c,True)):
+                          flags=D();require(info(h,C.byref(flags)) and bool(flags.value&1)==inherit,'explicit pipe handle list')
+                      parent.append(p);ends.append(c)
+                  require(len(set(handles+[job,source,program]))==9,'exact distinct local custody')
+                  size=S();init(None,2,0,C.byref(size));require(0<size.value<=65536,'attribute extent')
+                  buf=C.create_string_buffer(size.value);require(init(buf,2,0,C.byref(size)),'attribute list');attrs=buf
+                  hlist=(P*3)(*ends);jobs=(P*1)(job)
+                  require(update(attrs,0,0x20002,hlist,C.sizeof(hlist),None,None),'exact stdio inheritance')
+                  require(update(attrs,0,0x2000d,jobs,C.sizeof(jobs),None,None),'creation-time Job')
+                  sx=SX();sx.si.cb=C.sizeof(SX);sx.si.flags=0x100;sx.si.stdin,sx.si.stdout,sx.si.stderr=ends;sx.attrs=C.cast(attrs,P)
+                  cmd=C.create_unicode_buffer(subprocess.list2cmdline([exe,'-I','-S','-B',path,'child']))
+                  require(create(exe,cmd,None,None,1,0x80000|4,None,None,C.byref(sx),C.byref(pi)),'suspended synthetic child')
+                  require(pi.process and pi.thread and pi.pid and pi.tid and pi.process!=pi.thread and
+                          pi.process not in set(handles+[job,source,program]) and pi.thread not in set(handles+[job,source,program]),'complete distinct process identity')
+                  delete(attrs);attrs=None
+                  for h in ends:require(close(h),'close parent child-end copies');handles.remove(h)
+                  membership(pi.process,job);limits(job,1);census(job,{pi.pid})
+                  r=ref(pi.process);require(r['pid']==pi.pid and ref(current())['pid']!=r['pid'],'distinct creation/self PID')
+                  # New independent query-only reference in SAME local table, not
+                  # a raw number from child. Exact creation identity checked before comparison.
+                  second=require(open_process(0x100000|0x1000,0,r['pid']),'second independent query reference')
+                  require(second!=pi.process and second not in set(handles+[job,source,program,pi.thread]),'distinct query reference')
+                  expected_user=owner_sid(current())
+                  def proof():
+                      live(pi.process,r);live(second,r)
+                      require(compare(pi.process,second)!=0,'same underlying retained object not demonstrated')
+                      require_distinct_object(pi.process,current())
+                      observed(owner_sid(pi.process)==expected_user and owner_sid(second)==expected_user,'retained primary user mismatch')
+                      observed(query_image(pi.process)==os.path.normcase(os.path.normpath(exe)),'retained interpreter image path differs')
+                      a=C.c_ushort();b=C.c_ushort()
+                      require(machine(pi.process,C.byref(a),C.byref(b)) and a.value==0 and b.value==int(os.environ['EXPECTED_MACHINE'],16),'child native architecture')
+                      require(file_snapshot(source)==source_snapshot and file_snapshot(program)==program_snapshot,'retained source/image file custody')
+                      live(pi.process,r);live(second,r);require(compare(pi.process,second)!=0,'same object remains current')
+                  proof();require(resume(pi.thread)==1,'resume exact synthetic child once')
+                  nonce=secrets.token_hex(16);p=(json.dumps({'nonce':nonce,'source_sha256':source_snapshot[1]})+'\n').encode()
+                  n=D();require(len(p)<512 and write_file(parent[0],C.create_string_buffer(p),len(p),C.byref(n),None) and n.value==len(p),'exact bounded inherited challenge')
+                  got=consume(parent[1]);proof()
+                  pins=(source_snapshot[1],list(source_snapshot[0][:3]),program_snapshot[1],list(program_snapshot[0][:3]))
+                  observed(response_ok(got,nonce,r,*pins),'exact process/source/exe/nonce acknowledgment differs')
+                  observed(not response_ok(got,'0'*32 if nonce!='0'*32 else '1'*32,r,*pins) and
+                           not response_ok(got,nonce,{**r,'birth':r['birth']+1},*pins) and
+                           not response_ok(got,nonce,r,pins[0],[pins[1][0]+1,*pins[1][1:]],pins[2],pins[3]),
+                           'stale/foreign reply negative controls accepted')
+                  deny_writer(path);proof()
+              finally:
+                  if attrs is not None:delete(attrs)
+                  if job:require(close(job),'close sole fixture Job')
+                  if pi.process:
+                      require(wait(pi.process,10000)==0,'exact synthetic child retired')
+                  if second:
+                      require(wait(second,10000)==0,'second exact reference retired')
+                      require(close(second),'close second reference')
+                  if pi.process:require(close(pi.process),'close child process')
+                  if pi.thread:require(close(pi.thread),'close child thread')
+                  for h in handles:require(close(h),'close remaining fixture pipe')
+                  if program:require(close(program),'close retained executable')
+                  if source:require(close(source),'close retained source')
+              print(json.dumps({'native_machine':os.environ['EXPECTED_MACHINE'],'same_object':True,'different_object':False,
+                                'primary_user_matches':True,'source_and_exe_retained':True,'source_write_denied':True,
+                                'bound_challenge':True,'stale_reply_refused':True,'fixture_retired':True}),flush=True)
+              print('PASS_PUBLIC_FOREGROUND_CUSTODY',flush=True)
+              print('NOT_RUN_PRIVATE_CONTAINMENT_OR_RESTART_OR_RECOVERY',flush=True)
+          if __name__=='__main__':
+              require(sys.platform=='win32','native Windows required')
+              if sys.argv[1:]==['child']:child()
+              elif not sys.argv[1:]:
+                  try:fixture()
+                  except ObservedFailure as failure:
+                      print('FAIL_PUBLIC_FOREGROUND_CUSTODY',str(failure),flush=True);raise SystemExit(1) from None
+                  except BaseException as failure:
+                      print('INCONCLUSIVE_PUBLIC_FOREGROUND_CUSTODY',type(failure).__name__,str(failure),flush=True);raise SystemExit(1) from None
+              else:raise RuntimeError('unexpected arguments')
+          '@
+          $file = Join-Path $root 'public_foreground_primitives.py'
+          [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '59520071d866c6597a6dd0404b04eee4183ab71d4321b47a37923e2440a288ee') { throw 'Exact source hash mismatch' }
+          $source = @'
+          # Standalone generic Windows diagnostic for an ephemeral hosted runner.
+          # No model, repository checkout, user content, ACL/network changes or launch.
+          import ctypes as C
+          import os
+          from pathlib import Path
+          import uuid
+          
+          P=C.c_void_p
+          D=C.c_uint32
+          W=C.c_wchar_p
+          B=C.c_int32
+          HR=C.c_int32
+          U=C.c_ushort
+          def bind(lib,name,result,*args):
+              f=getattr(lib,name);f.restype=result;f.argtypes=args;return f
+          def check(value,message):
+              if not value:raise RuntimeError(message)
+          def load(name):return C.WinDLL(name,winmode=0x800,use_last_error=True)
+          k=load('kernel32.dll');a=load('advapi32.dll');u=load('userenv.dll');f=load('firewallapi.dll');ole=load('ole32.dll')
+          current=bind(k,'GetCurrentProcess',P)
+          machine=bind(k,'IsWow64Process2',B,P,C.POINTER(U),C.POINTER(U))
+          close=bind(k,'CloseHandle',B,P)
+          open_token=bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))
+          token_info=bind(a,'GetTokenInformation',B,P,C.c_int,P,D,C.POINTER(D))
+          valid_sid=bind(a,'IsValidSid',B,P)
+          length=bind(a,'GetLengthSid',D,P)
+          free_sid=bind(a,'FreeSid',P,P)
+          local_free=bind(k,'LocalFree',P,P)
+          sid_text=bind(a,'ConvertSidToStringSidW',B,P,C.POINTER(P))
+          derive=bind(u,'DeriveAppContainerSidFromAppContainerName',HR,W,C.POINTER(P))
+          create=bind(u,'CreateAppContainerProfile',HR,W,W,W,P,D,C.POINTER(P))
+          delete=bind(u,'DeleteAppContainerProfile',HR,W)
+          folder=bind(u,'GetAppContainerFolderPath',HR,W,C.POINTER(P))
+          co_free=bind(ole,'CoTaskMemFree',None,P)
+          class Block(C.Structure):
+              _fields_=[('count',D),('values',P)]
+          class Entry(C.Structure):
+              _fields_=[('sid',P),('user',P),('name',W),('display',P),('description',P),
+                        ('capabilities',Block),('binaries',Block),('working_directory',P),('package',P)]
+          EP=C.POINTER(Entry)
+          enum=bind(f,'NetworkIsolationEnumAppContainers',D,D,C.POINTER(D),C.POINTER(EP))
+          free_enum=bind(f,'NetworkIsolationFreeAppContainers',D,EP)
+          def raw_sid(ptr):
+              check(ptr and valid_sid(ptr),'SID_INVALID')
+              n=length(ptr);check(8<=n<=68,'SID_LENGTH')
+              return C.string_at(ptr,n)
+          def current_user():
+              token=P();check(open_token(current(),8,C.byref(token)) and token,'TOKEN_OPEN')
+              try:
+                  n=D();token_info(token,1,None,0,C.byref(n));check(8<=n.value<=4096,'TOKEN_EXTENT')
+                  data=C.create_string_buffer(n.value)
+                  check(token_info(token,1,data,n,C.byref(n)),'TOKEN_READ')
+                  return raw_sid(P.from_buffer(data).value)
+              finally:check(close(token),'TOKEN_CLOSE')
+          def observed(name,sid,user):
+              count=D();rows=EP()
+              rc=enum(1,C.byref(count),C.byref(rows))
+              check(rc==0,'ENUMERATION_FAILED')
+              try:
+                  check(count.value<=65536 and (count.value==0 or bool(rows)),'ENUMERATION_EXTENT')
+                  matches=0
+                  for index in range(count.value):
+                      row=rows[index]
+                      check(row.user,'ENUMERATION_USER_MISSING')
+                      if raw_sid(row.user)!=user:continue
+                      same_sid=raw_sid(row.sid)==sid
+                      same_name=(row.name or '').casefold()==name.casefold()
+                      if same_sid or same_name:
+                          check(same_sid and same_name and row.capabilities.count==0,'IDENTITY_OR_CAPABILITIES')
+                          matches+=1
+                  check(matches<=1,'DUPLICATE_REGISTRATION')
+                  return bool(matches)
+              finally:
+                  if rows:check(free_enum(rows)==0,'ENUMERATION_RELEASE')
+          def path_for(sid):
+              st=P();path=P()
+              check(sid_text(sid,C.byref(st)) and st,'SID_STRING')
+              try:
+                  check(folder(C.wstring_at(st),C.byref(path))==0 and path,'FOLDER_LOOKUP')
+                  result=Path(C.wstring_at(path))
+                  check(result.name.casefold()=='ac' and result.parent.parent.name.casefold()=='packages','FOLDER_SHAPE')
+                  return result
+              finally:
+                  if path:co_free(path)
+                  check(not local_free(st),'SID_STRING_RELEASE')
+          def missing(p):
+              try:os.lstat(p)
+              except FileNotFoundError:return True
+              return False
+          
+          def run():
+              pm=U();nm=U()
+              check(machine(current(),C.byref(pm),C.byref(nm)) and pm.value==0 and nm.value==int(os.environ['EXPECTED_MACHINE'],16),'ARCHITECTURE')
+              check(C.sizeof(P)==8 and C.sizeof(Entry)==88 and Entry.capabilities.offset==40 and Entry.package.offset==80,'ENUMERATION_ABI')
+              user=current_user();name='PublicProfileProbe.'+uuid.uuid4().hex
+              derived=P();owned=P();created=False;deleted=False;prior_visible=False;ac=None
+              check(derive(name,C.byref(derived))==0 and derived,'DERIVE')
+              try:
+                  sid=raw_sid(derived)
+                  check(not observed(name,sid,user),'PREEXISTING_REGISTRATION')
+                  check(current_user()==user,'CURRENT_USER_CHANGED_BEFORE_CREATE')
+                  rc=create(name,'Generic public test','Temporary generic zero capability profile',None,0,C.byref(owned))
+                  # No adoption of an existing or ambiguous profile.
+                  check(rc==0 and owned,'ATOMIC_CREATE')
+                  created=True
+                  try:
+                      check(raw_sid(owned)==sid,'CREATED_SID')
+                      ac=path_for(owned)
+                      check(ac.is_dir(),'FOLDER_PRESENT')
+                      prior_visible=observed(name,sid,user) and observed(name,sid,user)
+                      check(prior_visible,'CREATED_REGISTRATION_NOT_VISIBLE')
+                  finally:
+                      if created:
+                          # Atomic success alone does not authorize deletion when the
+                          # returned identity or current owner is ambiguous. Refuse
+                          # rather than deleting an unrelated/replaced profile.
+                          check(raw_sid(owned)==sid and current_user()==user,'DELETE_OWNERSHIP_UNCONFIRMED')
+                          deleted=delete(name)==0
+                          check(deleted,'DELETE_UNCONFIRMED')
+                  check(not observed(name,sid,user) and not observed(name,sid,user),'REGISTRATION_REMAINS')
+                  check(ac is not None and missing(ac) and missing(ac.parent),'PROFILE_FOLDER_REMAINS')
+                  check(current_user()==user,'CURRENT_USER_CHANGED')
+              finally:
+                  if owned:check(not free_sid(owned),'CREATED_SID_RELEASE')
+                  if derived:check(not free_sid(derived),'DERIVED_SID_RELEASE')
+              print('PASS_PUBLIC_PROFILE_REGISTRATION',hex(nm.value),'created_visible=true','deleted_not_visible=true','folder_removed=true')
+          
+          if __name__=='__main__':
+              try:run()
+              except BaseException as e:
+                  # Do not emit unrelated app names, SIDs, paths or traceback.
+                  label=str(e)
+                  print('REFUSED_PUBLIC_PROFILE_REGISTRATION',label if label.isascii() and label.replace('_','').isalnum() and label.isupper() else type(e).__name__)
+                  raise SystemExit(1)
+          '@
+          $file = Join-Path $root 'public_profile_primitives.py'
+          [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4be6024aa10dfea5cc25d4f11fd7243924664a8cf2fdb1a15acdb919beb5edc3') { throw 'Exact source hash mismatch' }
+          $source = @'
+          """Generic synthetic AppContainer authority exclusion probe, held draft.
+          
+          This file is the child-side part only. No approved workflow or actual
+          Windows execution. The parent must provision synthetic objects, check
+          identities/labels/DACLs, use creation-time Job/handle-list containment,
+          independently verify the exact child token and prove process retirement.
+          """
+          import ctypes as C
+          import json
+          import os
+          import sys
+          
+          P=C.c_void_p;D=C.c_uint32;B=C.c_int32;W=C.c_wchar_p
+          DENIED=5
+          FILE_RIGHTS={'read_data':1,'write_data':2,'append_data':4,'write_ea':0x10,'write_attributes':0x100,'delete':0x10000,
+                       'read_control':0x20000,'write_dac':0x40000,'write_owner':0x80000}
+          DIR_RIGHTS={'list':1,'add_file':2,'add_directory':4,'write_ea':0x10,'write_attributes':0x100,'delete_child':0x40,
+                      'delete':0x10000,'read_control':0x20000,'write_dac':0x40000,'write_owner':0x80000}
+          
+          def classify(handle,error):
+              if handle not in (None,0,P(-1).value):return 'OPENED'
+              return 'DENIED' if error==DENIED else 'INCONCLUSIVE'
+          
+          def bind(lib,name,result,*args):
+              f=getattr(lib,name);f.restype=result;f.argtypes=args;return f
+          
+          def require(condition,label):
+              if not condition:raise RuntimeError(label)
+          
+          def run(spec):
+              require(sys.platform=='win32' and C.sizeof(P)==8,'native runtime required')
+              require(type(spec) is dict and set(spec)=={'nonce','user','app_sid','machine','report','paths'},
+                      'exact fixture request')
+              paths=spec['paths']
+              require(type(paths) is dict and set(paths)=={'ledger','key','lock','parent','positive_file','positive_dir'} and
+                      all(type(v) is list and len(v)==2 and all(type(x) is str and 0<len(x)<1024 for x in v)
+                          for v in paths.values()),'exact direct and canonical fixture aliases')
+              # The parent provides only synthetic fixture paths, never owner data.
+              k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+              a=C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True)
+              current=bind(k,'GetCurrentProcess',P)()
+              proc_machine=C.c_ushort();native_machine=C.c_ushort()
+              require(bind(k,'IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))(
+                  current,C.byref(proc_machine),C.byref(native_machine)) and proc_machine.value==0 and
+                  native_machine.value==spec['machine'],'exact native child architecture')
+              close=bind(k,'CloseHandle',B,P)
+              token=P()
+              require(bind(a,'OpenProcessToken',B,P,D,C.POINTER(P))(current,8,C.byref(token)),'child query token')
+              get=bind(a,'GetTokenInformation',B,P,C.c_int,P,D,C.POINTER(D))
+              sidlen=bind(a,'GetLengthSid',D,P);sidvalid=bind(a,'IsValidSid',B,P)
+              def query(kind):
+                  n=D();C.set_last_error(0)
+                  require(not get(token,kind,None,0,C.byref(n)) and C.get_last_error()==122 and
+                          4<=n.value<=65536,'token extent')
+                  buf=C.create_string_buffer(n.value)
+                  require(get(token,kind,buf,n.value,C.byref(n)),'token query')
+                  return buf
+              def sid(kind):
+                  data=query(kind);ptr=P.from_buffer(data).value;start=C.addressof(data)
+                  require(ptr and start+C.sizeof(P)<=ptr<=start+C.sizeof(data)-8,'child token SID pointer')
+                  head=C.string_at(ptr,8);n=8+4*head[1]
+                  require(head[0]==1 and 8<=n<=68 and ptr+n<=start+C.sizeof(data) and sidvalid(ptr) and sidlen(ptr)==n,'exact child token SID extent')
+                  return C.string_at(ptr,n).hex()
+              try:
+                  require(D.from_buffer_copy(query(29)).value==1,'not AppContainer')
+                  require(sid(1)==spec['user'] and sid(31)==spec['app_sid'],'wrong token identity')
+                  require(D.from_buffer_copy(query(30)).value==0,'nonzero capabilities')
+              finally:require(close(token),'token query handle close')
+              op=bind(k,'CreateFileW',P,W,D,D,P,D,D,P)
+              outcomes={}
+              # Ordinary observation handles do not hold a write/delete share conflict.
+              # The reservation lock deliberately remains exclusive; its sharing errors
+              # are INCONCLUSIVE, never credited as access denial.
+              # Full share mask here prevents hiding an ACL failure behind our own
+              # conflicting share request. Only ERROR_ACCESS_DENIED is a denial.
+              for name,aliases in paths.items():
+                  directory=name in ('parent','positive_dir')
+                  rights=DIR_RIGHTS if directory else FILE_RIGHTS
+                  for idx,path in enumerate(aliases):
+                      for label,mask in rights.items():
+                          C.set_last_error(0)
+                          h=op(path,mask,7,None,3,0x200000|(0x02000000 if directory else 0),None)
+                          err=C.get_last_error()
+                          status=classify(h,err)
+                          if status=='OPENED':require(close(h),'probe handle close')
+                          outcomes[f'{name}/{idx}/{label}']={'status':status,'error':err if status!='OPENED' else 0}
+              # Actual operation controls on disposable fixtures only. The source of
+              # replace/rename is a positive file whose DELETE right was also tested.
+              # A round trip in the granted positive directory demonstrates that the
+              # same token/source can rename; a failed source operation never credits
+              # denial at a protected destination.
+              move=bind(k,'MoveFileExW',B,W,W,D)
+              erase=bind(k,'DeleteFileW',B,W)
+              mkdir=bind(k,'CreateDirectoryW',B,W,P)
+              operations={}
+              def boolean(call,*args):
+                  C.set_last_error(0);ok=call(*args);err=C.get_last_error()
+                  return {'status':'SUCCEEDED' if ok else ('DENIED' if err==5 else 'INCONCLUSIVE'),'error':0 if ok else err}
+              for idx in range(2):
+                  src=paths['positive_file'][idx]
+                  temp=paths['positive_dir'][idx]+r"\public-rename-control.tmp"
+                  moved=boolean(move,src,temp,0)
+                  operations[f'positive_rename/{idx}']=moved
+                  if moved['status']=='SUCCEEDED':
+                      operations[f'positive_rename_back/{idx}']=boolean(move,temp,src,0)
+                  else:
+                      operations[f'positive_rename_back/{idx}']={'status':'NOT_RUN','error':0}
+                  if operations[f'positive_rename_back/{idx}']['status']!='SUCCEEDED':
+                      break
+                  for name in ('ledger','key','lock'):
+                      target=paths[name][idx]
+                      operations[f'{name}_replace/{idx}']=boolean(move,src,target,1)
+                      if operations[f'{name}_replace/{idx}']['status']=='SUCCEEDED':break
+                      operations[f'{name}_delete/{idx}']=boolean(erase,target)
+                      if operations[f'{name}_delete/{idx}']['status']=='SUCCEEDED':break
+                  else:
+                      parent=paths['parent'][idx]
+                      operations[f'parent_redirect/{idx}']=boolean(move,parent,paths['positive_dir'][idx]+r"\redirected",0)
+                      if operations[f'parent_redirect/{idx}']['status']!='SUCCEEDED':
+                          operations[f'parent_add_directory/{idx}']=boolean(mkdir,parent+r"\public-new-dir",None)
+                          candidate=parent+r"\public-new-file"
+                          C.set_last_error(0);h=op(candidate,0x40000000,7,None,1,0x200000,None);err=C.get_last_error()
+                          st=classify(h,err)
+                          if st=='OPENED':require(close(h),'close unexpected new file')
+                          operations[f'parent_add_file/{idx}']={'status':'SUCCEEDED' if st=='OPENED' else st,'error':0 if st=='OPENED' else err}
+                      # Any unexpected change is terminal fixture evidence; don't continue
+                      # using possibly moved authority objects.
+                  if any(k.split('/')[0] not in ('positive_rename','positive_rename_back') and v['status']=='SUCCEEDED'
+                         for k,v in operations.items()):break
+              # Positive control: standard data/list/edit rights must actually be
+              # available to this same restricted token in the explicitly granted
+              # disposable low-integrity sibling. Parent adjudicates all controls.
+              handle=spec['report'];flags=D()
+              require(type(handle) is int and handle>0 and
+                  bind(k,'GetFileType',D,P)(handle)==3 and
+                  bind(k,'GetHandleInformation',B,P,C.POINTER(D))(handle,C.byref(flags)) and flags.value&1,
+                  'exact inherited report pipe')
+              wire=json.dumps({'nonce':spec['nonce'],'machine':native_machine.value,
+                               'app_container':True,'capabilities':0,'checks':outcomes,'operations':operations},
+                              sort_keys=True,separators=(',',':')).encode('ascii')+b'\n'
+              require(0<len(wire)<=16384,'bounded child report')
+              write=bind(k,'WriteFile',B,P,P,D,C.POINTER(D),P)
+              # The parent drains concurrently/with bounded PeekNamedPipe reads.
+              got=D()
+              require(write(handle,C.create_string_buffer(wire),len(wire),C.byref(got),None) and
+                      got.value==len(wire),'complete report pipe transfer')
+              require(close(handle),'report pipe close')
+          
+          if __name__=='__main__':
+              if len(sys.argv)!=2:raise SystemExit(2)
+              run(json.loads(sys.argv[1]))
+          '@
+          $file = Join-Path $root 'public-authority-access-worker.py'
+          [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd8129f642f8a64c9bb49909763dd531a1826e98939c7e5d1d4f1288a4cccc260') { throw 'Exact source hash mismatch' }
+          $source = @'
+          """Generic synthetic recovery-authority integration support. Held, not executed on Windows."""
+          import ctypes as C
+          import hashlib,hmac,json,os,sys,secrets,struct
+          from pathlib import Path
+          from public_foreground_primitives import P,D,B,W,S,SA,FileInfo,bind,require,INVALID
+          
+          FILE_RIGHTS=('read_data','write_data','append_data','write_ea','write_attributes','delete','read_control','write_dac','write_owner')
+          DIR_RIGHTS=('list','add_file','add_directory','write_ea','write_attributes','delete_child','delete','read_control','write_dac','write_owner')
+          PROTECTED=('ledger','key','lock','parent')
+          POSITIVE={'positive_file':('read_data','write_data','append_data','write_ea','write_attributes','delete','read_control'),
+                    'positive_dir':('list','add_file','add_directory','write_ea','write_attributes','delete_child','read_control')}
+          class ObservedFailure(RuntimeError):pass
+          
+          def adjudicate(report,nonce,machine):
+              require(type(report) is dict and set(report)=={'nonce','machine','app_container','capabilities','checks','operations'} and
+                      report['nonce']==nonce and type(report['machine']) is int and report['machine']==machine and
+                      report['app_container'] is True and type(report['capabilities']) is int and report['capabilities']==0,
+                      'exact child report identity')
+              expected={f'{name}/{alias}/{right}' for name in (*PROTECTED,*POSITIVE) for alias in range(2)
+                       for right in (DIR_RIGHTS if name in ('parent','positive_dir') else FILE_RIGHTS)}
+              rows=report['checks'];require(type(rows) is dict and set(rows)==expected,'complete access matrix')
+              for k,row in rows.items():
+                  require(type(row) is dict and set(row)=={'status','error'} and type(row['error']) is int,'exact result fields')
+                  st,err=row['status'],row['error'];name,_,right=k.split('/')
+                  require((st=='OPENED' and err==0) or (st=='DENIED' and err==5) or
+                          (st=='INCONCLUSIVE' and err!=5),'inconsistent access result')
+                  if name in PROTECTED and st=='OPENED':raise ObservedFailure('protected access granted: '+k)
+                  if st=='INCONCLUSIVE':raise RuntimeError('unconfirmed access result: '+k+' '+str(err))
+                  if name in POSITIVE and right in POSITIVE[name] and st!='OPENED':
+                      raise RuntimeError('positive access control not established: '+k)
+              ops=report['operations'];require(type(ops) is dict,'operation matrix shape')
+              expected_ops={f'{name}/{i}' for i in range(2) for name in
+                 ('positive_rename','positive_rename_back','ledger_replace','ledger_delete','key_replace','key_delete','lock_replace','lock_delete',
+                  'parent_redirect','parent_add_directory','parent_add_file')}
+              require(set(ops)<=expected_ops,'unexpected operation result')
+              for k,row in ops.items():
+                  require(type(row) is dict and set(row)=={'status','error'} and type(row['error']) is int,'operation schema')
+                  st,err=row['status'],row['error'];positive=k.startswith('positive_')
+                  require((st=='SUCCEEDED' and err==0) or (st=='DENIED' and err==5) or
+                          (st=='INCONCLUSIVE' and err!=5) or (st=='NOT_RUN' and err==0),'operation status contradiction')
+                  if not positive and st=='SUCCEEDED':raise ObservedFailure('protected operation succeeded: '+k)
+                  require(st==('SUCCEEDED' if positive else 'DENIED'),'operation evidence unavailable: '+k)
+              require(set(ops)==expected_ops,'operation matrix incomplete')
+              return True
+          
+          def prove_disposable_retirement(handles,aliases,missing,base_exact):
+              require(not handles and len(aliases)==2 and all(missing(Path(x)) is True for x in aliases),
+                      'terminal disposable runtime absent')
+              require(base_exact() is True,'terminal base grant restored')
+              return True
+          
+          def canonical(value):
+              return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')
+          
+          def exact_load(raw):
+              def distinct(pairs):
+                  out={}
+                  for k,v in pairs:
+                      require(k not in out,'duplicate record field');out[k]=v
+                  return out
+              obj=json.loads(raw,object_pairs_hook=distinct)
+              require(canonical(obj)==raw,'noncanonical record')
+              return obj
+          
+          class Reservation:
+              """Synthetic owner-side durable chain, not a production recovery authority."""
+              def __init__(self,path,key,receipt,exclusive):
+                  self.path=Path(path);self.key=key;self.receipt=receipt;self.exclusive=exclusive
+                  require(type(key) is bytes and len(key)==32 and type(receipt) is str and len(receipt)==64,'fixture binding')
+                  self.head='0'*64;self.generation=0
+              def _mac(self,body):
+                  return hmac.new(self.key,b'public-authority-probe-v1\0'+canonical(body),hashlib.sha256).hexdigest()
+              def _read(self):
+                  require(self.exclusive() is True,'exclusive reservation lost')
+                  raw=self.path.read_bytes()
+                  require(len(raw)<=65536 and (not raw or raw.endswith(b'\n')),'truncated ledger')
+                  prior='0'*64;state='vacant';rows=[]
+                  for seq,line in enumerate(raw.splitlines(),1):
+                      r=exact_load(line);require(type(r) is dict and set(r)=={'seq','receipt','prior','event','evidence','mac'},'record schema')
+                      mac=r.pop('mac');require(type(mac) is str and hmac.compare_digest(mac,self._mac(r)) and
+                           type(r['seq']) is int and r['seq']==seq and r['prior']==prior and r['receipt']==self.receipt,'record authentication')
+                      require((state,r['event']) in (('vacant','reserve'),('active','release')),'invalid transition')
+                      if r['event']=='release':require(type(r['evidence']) is str and len(r['evidence'])==64,'terminal evidence missing')
+                      else:require(r['evidence']=='','reserve evidence mismatch')
+                      state='active' if r['event']=='reserve' else 'vacant';prior=hashlib.sha256(line).hexdigest();rows.append(r)
+                  require(len(rows)==self.generation and prior==self.head,'retained head mismatch')
+                  return raw,state
+              def admit(self):
+                  require(self._read()[1]=='vacant','outstanding recovery')
+                  return True
+              def append(self,event,evidence='',terminal=None):
+                  before,state=self._read()
+                  require((state,event) in (('vacant','reserve'),('active','release')),'invalid reservation transition')
+                  if event=='release':
+                      require(callable(terminal) and terminal()==evidence and len(evidence)==64,'verified terminal evidence required')
+                  else:require(not evidence,'invalid reserve evidence')
+                  r={'seq':self.generation+1,'prior':self.head,'receipt':self.receipt,'event':event,'evidence':evidence}
+                  line=canonical({**r,'mac':self._mac(r)})
+                  require(self.exclusive() is True,'exclusive reservation lost before commit')
+                  if event=='release':require(terminal()==evidence and self._read()==(before,state),'final terminal reproof')
+                  with self.path.open('ab') as f:
+                      require(f.write(line+b'\n')==len(line)+1,'short append')
+                      f.flush();os.fsync(f.fileno())
+                  require(self.exclusive() is True and self.path.read_bytes()==before+line+b'\n','exact persisted record')
+                  self.generation+=1;self.head=hashlib.sha256(line).hexdigest()
+                  require(self._read()[1]==('active' if event=='reserve' else 'vacant'),'commit readback')
+          
+          if sys.platform=='win32':
+              import public_foreground_primitives as f
+              import public_profile_primitives as p
+              k=p.k;a=p.a
+              cvt=p.bind(a,'ConvertStringSecurityDescriptorToSecurityDescriptorW',B,W,D,C.POINTER(P),P)
+              create_dir=p.bind(k,'CreateDirectoryW',B,W,C.POINTER(SA))
+              create_file=p.bind(k,'CreateFileW',P,W,D,D,C.POINTER(SA),D,D,P)
+              write=p.bind(k,'WriteFile',B,P,P,D,C.POINTER(D),P)
+              flush=p.bind(k,'FlushFileBuffers',B,P)
+              final_path=p.bind(k,'GetFinalPathNameByHandleW',D,P,W,D,D)
+              getsec=p.bind(a,'GetSecurityInfo',D,P,C.c_int,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
+              control=p.bind(a,'GetSecurityDescriptorControl',B,P,C.POINTER(C.c_ushort),C.POINTER(D))
+              setsec=p.bind(a,'SetSecurityInfo',D,P,C.c_int,D,P,P,P,P)
+          
+              def sid_text(raw):
+                  buf=C.create_string_buffer(raw,len(raw));out=P()
+                  require(p.sid_text(buf,C.byref(out)) and out,'SID text')
+                  try:return C.wstring_at(out)
+                  finally:require(not p.local_free(out),'SID text release')
+              def with_descriptor(sddl,func):
+                  sd=P()
+                  require(cvt(sddl,1,C.byref(sd),None) and sd,'fixture SDDL')
+                  try:return func(SA(C.sizeof(SA),sd,0))
+                  finally:require(not p.local_free(sd),'descriptor release')
+              def new_dir(path,sddl):
+                  with_descriptor(sddl,lambda sa:require(create_dir(str(path),C.byref(sa)),'fresh directory'))
+              def new_file(path,sddl,data):
+                  def make(sa):
+                      h=create_file(str(path),0x40000000,7,C.byref(sa),1,0x200000,None)
+                      require(h not in (None,0,INVALID),'fresh file')
+                      try:
+                          n=D();require(write(h,C.create_string_buffer(data),len(data),C.byref(n),None) and
+                              n.value==len(data) and flush(h),'exact fresh file bytes')
+                      finally:require(p.close(h),'fresh file handle closed')
+                  return with_descriptor(sddl,make)
+              def open_fixture(path,directory=False,rights=0x20080,share=7):
+                  h=create_file(str(path),rights,share,None,3,0x200000|(0x02000000 if directory else 0),None)
+                  require(h not in (None,0,INVALID),'fixture handle open')
+                  return h
+              def file_identity(h,directory=False):
+                  z=FileInfo();require(f.file_info(h,C.byref(z)) and not z.attrs&0x400 and bool(z.attrs&0x10)==directory,
+                                       'non-reparse exact fixture identity')
+                  require(directory or z.links==1,'single-link fixture file')
+                  return z.volume,z.indexhi,z.indexlo
+              def volume_alias(h):
+                  out=C.create_unicode_buffer(32768);n=final_path(h,out,len(out),1)
+                  require(0<n==len(out.value)<len(out) and out.value.startswith('\\\\?\\Volume{'),'canonical volume alias')
+                  return out.value
+              def alias_and_pin(path,directory=False):
+                  h=open_fixture(path,directory);other=None
+                  try:
+                      pin=file_identity(h,directory);alias=volume_alias(h)
+                      other=open_fixture(alias,directory)
+                      require(file_identity(other,directory)==pin,'alternate path identity differs')
+                      return [str(path),alias],pin
+                  finally:
+                      if other:require(p.close(other),'alias handle close')
+                      require(p.close(h),'fixture observation close')
+              def descriptor(h):
+                  owner=P();group=P();acl=P();sd=P()
+                  require(getsec(h,1,7,C.byref(owner),C.byref(group),C.byref(acl),None,C.byref(sd))==0,'exact ACL query')
+                  try:
+                      ctl=C.c_ushort();rev=D()
+                      require(control(sd,C.byref(ctl),C.byref(rev)) and ctl.value&0x1000 and acl,'protected DACL')
+                      size=struct.unpack('<H',C.string_at(acl.value+2,2))[0];require(8<=size<=65535,'ACL length')
+                      raw=C.string_at(acl,size)
+                      return p.raw_sid(owner),p.raw_sid(group),ctl.value&0x150c,raw
+                  finally:require(not p.local_free(sd),'ACL query descriptor release')
+              def restore(h,baseline):
+                  prior=C.create_string_buffer(baseline[3],len(baseline[3]))
+                  require(setsec(h,1,0x80000004,None,None,prior,None)==0 and descriptor(h)==baseline,'exact ACL restored')
+          
+              def noninherited(h):
+                  flags=D();require(f.info(h,C.byref(flags)) and not flags.value&1,'noninherited fixture handle')
+              class Cap(C.Structure):
+                  _fields_=[('sid',P),('capabilities',P),('count',D),('reserved',D)]
+              class Accounting(C.Structure):
+                  _fields_=[('times',C.c_int64*4),('faults',D),('total',D),('active',D),('terminated',D)]
+              def child_token(h,expected_user,expected_sid):
+                  require(f.owner_sid(h)==expected_user,'exact retained child user')
+                  t=P();require(f.open_token(h,8,C.byref(t)) and t,'exact child token')
+                  try:
+                      def get(kind):
+                          n=D();C.set_last_error(0)
+                          require(not f.token_info(t,kind,None,0,C.byref(n)) and C.get_last_error()==122 and
+                                  4<=n.value<=65536,'token extent')
+                          z=C.create_string_buffer(n.value);require(f.token_info(t,kind,z,n,C.byref(n)),'token data')
+                          return z,n.value
+                      require(D.from_buffer_copy(get(29)[0]).value==1 and D.from_buffer_copy(get(30)[0]).value==0,
+                              'exact AppContainer and zero capabilities')
+                      z,n=get(31);start=C.addressof(z);ptr=P.from_buffer(z).value
+                      require(ptr and start+C.sizeof(P)<=ptr<=start+n-8,'AppContainer SID pointer')
+                      hdr=C.string_at(ptr,8);length=8+4*hdr[1]
+                      require(hdr[0]==1 and 8<=length<=68 and ptr+length<=start+n,'AppContainer SID extent')
+                      require(p.raw_sid(ptr)==expected_sid,'exact AppContainer SID')
+                  finally:require(p.close(t),'child token close')
+              def collect_report(h,process):
+                  import time
+                  data=bytearray();deadline=time.monotonic()+30
+                  while time.monotonic()<deadline:
+                      available=D();C.set_last_error(0);ok=f.peek(h,None,0,None,C.byref(available),None)
+                      if not ok:
+                          require(C.get_last_error()==109,'report pipe status')
+                          break
+                      if available.value:
+                          require(len(data)+available.value<=16384,'report bound')
+                          z=C.create_string_buffer(available.value);n=D()
+                          require(f.read_file(h,z,available.value,C.byref(n),None) and 0<n.value<=available.value,'report read')
+                          data.extend(z.raw[:n.value])
+                      else:time.sleep(.02)
+                  else:raise RuntimeError('report pipe EOF unconfirmed')
+                  require(f.wait(process,10000)==0 and data.count(b'\n')==1 and data.endswith(b'\n'),'exact report and child retirement')
+                  return exact_load(bytes(data[:-1]))
+              def launch_worker(exe,script,cwd,environment,request,profile_sid,owner,protected_handles):
+                  """One active child, creation-time Job and exact inherited report pipe.
+                  Return only after exact process handle/Job accounting and all handle closes.
+                  On ambiguity the caller must retain the recovery obligation, not restore.
+                  """
+                  import subprocess
+                  job=None;pi=f.PI();attrs=None;handles=[];created=False;result=None;proven=False
+                  try:
+                      job=require(f.create_job(None,None),'fresh private Job');noninherited(job)
+                      x=f.Extended();x.basic.flags=f.FLAGS;x.basic.active_limit=1;x.job_memory=f.MEM
+                      require(f.set_job(job,9,C.byref(x),C.sizeof(x)),'bounded Job')
+                      for h in protected_handles:noninherited(h)
+                      sec=SA(C.sizeof(SA),None,1);parents=[];ends=[]
+                      for parent_read in (False,True,True):
+                          r=P();w=P();require(f.pipe(C.byref(r),C.byref(w),C.byref(sec),0),'create exact pipe')
+                          require(r.value and w.value and r.value!=w.value,'pipe identity')
+                          handles.extend((r.value,w.value));parent,child=(r.value,w.value) if parent_read else (w.value,r.value)
+                          require(f.set_info(parent,1,0),'parent pipe noninherited');noninherited(parent)
+                          flags=D();require(f.info(child,C.byref(flags)) and flags.value&1,'child pipe inherited')
+                          parents.append(parent);ends.append(child)
+                      require(len(set(handles+[job,*protected_handles]))==len(handles)+1+len(protected_handles),'disjoint inherited handles')
+                      n=S();f.init(None,4,0,C.byref(n));require(0<n.value<=65536,'attribute extent')
+                      buf=C.create_string_buffer(n.value);require(f.init(buf,4,0,C.byref(n)),'attribute init');attrs=buf
+                      cap=Cap(profile_sid,None,0,0);inherit=(P*3)(*ends);jobs=(P*1)(job);child_policy=D(1)
+                      for key,val in ((0x20009,cap),(0x20002,inherit),(0x2000d,jobs),(0x2000e,child_policy)):
+                          require(f.update(attrs,0,key,C.byref(val),C.sizeof(val),None,None),'creation attribute '+hex(key))
+                      sx=f.SX();sx.si.cb=C.sizeof(sx);sx.si.flags=0x100
+                      sx.si.stdin,sx.si.stdout,sx.si.stderr=ends;sx.attrs=C.cast(attrs,P)
+                      request=dict(request,report=ends[1])
+                      cmd=C.create_unicode_buffer(subprocess.list2cmdline([str(exe),'-I','-S','-B',str(script),canonical(request).decode()]))
+                      env=C.create_unicode_buffer(environment)
+                      require(f.create(str(exe),cmd,None,None,1,0x80000|4|0x400|0x08000000,env,str(cwd),C.byref(sx),C.byref(pi)),
+                              'creation-time contained AppContainer')
+                      created=True
+                      require(pi.process and pi.thread and pi.pid and pi.tid,'exact child handles')
+                      f.delete(attrs);attrs=None
+                      for h in ends:require(p.close(h),'close parent inherited copy');handles.remove(h)
+                      # stdin is unused; close parent write immediately. stderr is held for EOF and
+                      # checked after child exit; worker has no input or stderr output on success.
+                      require(p.close(parents[0]),'close unused input');handles.remove(parents[0])
+                      f.membership(pi.process,job);f.limits(job,1);f.census(job,{pi.pid})
+                      ident=f.ref(pi.process);require(ident['pid']==pi.pid,'retained child process identity')
+                      child_token(pi.process,owner,p.raw_sid(profile_sid))
+                      require(f.query_image(pi.process)==os.path.normcase(os.path.normpath(str(exe))),'exact child image')
+                      require(f.resume(pi.thread)==1,'exact resume once')
+                      result=collect_report(parents[1],pi.process)
+                      ec=D();require(f.get_exit(pi.process,C.byref(ec)) and ec.value==0 and f.ref(pi.process)==ident,'exact child exit')
+                      # EOF on stderr after wait. No unbounded read; unexpected output is inconclusive.
+                      avail=D();C.set_last_error(0);status=f.peek(parents[2],None,0,None,C.byref(avail),None)
+                      require(not status and C.get_last_error()==109,'verified empty retired stderr')
+                      import time
+                      stats=Accounting()
+                      for _ in range(40):
+                          require(f.query(job,1,C.byref(stats),C.sizeof(stats),None),'Job accounting query')
+                          if stats.active==0:break
+                          time.sleep(.05)
+                      require(stats.total==1 and stats.active==0,'exact Job accounting')
+                      f.census(job,set());proven=True
+                  finally:
+                      if attrs is not None:f.delete(attrs)
+                      # No restoration on ambiguity. Cleanup solely through the exact held
+                      # Job and retained process object; no PID-based termination.
+                      if job:require(p.close(job),'close exact Job')
+                      if created:
+                          require(f.wait(pi.process,10000)==0,'retained child termination')
+                          require(p.close(pi.process),'close child process');require(p.close(pi.thread),'close child thread')
+                      for h in handles:require(p.close(h),'close fixture pipe')
+                  require(proven,'workload retirement not proved')
+                  return result
+          
+              class Trustee(C.Structure):
+                  _fields_=[('multiple',P),('operation',C.c_int),('form',C.c_int),('kind',C.c_int),('name',P)]
+              class Access(C.Structure):
+                  _fields_=[('mask',D),('mode',C.c_int),('inherit',D),('trustee',Trustee)]
+              entries=p.bind(a,'SetEntriesInAclW',D,D,C.POINTER(Access),P,C.POINTER(P))
+              def grant(h,baseline,sid,mask):
+                  old=C.create_string_buffer(baseline[3],len(baseline[3]));new=P()
+                  ent=Access(mask,1,0,Trustee(None,0,0,0,sid))
+                  require(entries(1,C.byref(ent),old,C.byref(new))==0 and new,'temporary synthetic grant')
+                  try:
+                      require(setsec(h,1,0x80000004,None,None,new,None)==0,'apply fixture grant')
+                      now=descriptor(h)
+                      require(now[:3]==baseline[:3] and now!=baseline,'exact changed descriptor')
+                      # No other ACE may change. Compare actual ordered ACE payloads.
+                      def ace_list(raw):
+                          pos=8;out=[]
+                          for _ in range(struct.unpack_from('<H',raw,4)[0]):
+                              require(pos+4<=len(raw),'ACE bounds')
+                              size=struct.unpack_from('<H',raw,pos+2)[0]
+                              require(8<=size<=len(raw)-pos,'ACE extent')
+                              out.append(raw[pos:pos+size]);pos+=size
+                          return out
+                      raw=p.raw_sid(sid);extra=struct.pack('<BBHI',0,0,8+len(raw),mask)+raw
+                      actual=ace_list(now[3]);require(actual.count(extra)==1,'one exact temporary ACE')
+                      actual.remove(extra);require(actual==ace_list(baseline[3]),'baseline ACEs unchanged')
+                      return now
+                  finally:require(not p.local_free(new),'grant ACL free')
+          
+              def stage_runtime(root,script_path):
+                  """Copy only standard runner Python, never alter the original installation."""
+                  import shutil,stat
+                  base=Path(sys.base_prefix);exe=Path(sys.executable)
+                  require(base.is_dir() and exe.parent==base and exe.name.casefold()=='python.exe','standard runner runtime layout')
+                  def regular(path,directory=False):
+                      s=path.lstat()
+                      require(not (getattr(s,'st_file_attributes',0)&0x400) and
+                              (stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode)),'ordinary runtime item')
+                  count=0;total=0
+                  def copy(src,dst):
+                      nonlocal count,total
+                      regular(src);count+=1;total+=src.stat().st_size
+                      require(count<=10000 and total<=256*1024**2,'bounded runtime fixture')
+                      shutil.copyfile(src,dst)
+                      require(hashlib.sha256(src.read_bytes()).digest()==hashlib.sha256(dst.read_bytes()).digest(),'exact runtime copy')
+                  for item in base.iterdir():
+                      if item.name.casefold()=='python.exe' or item.suffix.casefold()=='.dll':copy(item,root/item.name)
+                  for folder in ('Lib','DLLs'):
+                      source=base/folder;regular(source,True)
+                      for dirpath,dirs,files in os.walk(source,followlinks=False):
+                          where=Path(dirpath);regular(where,True);rel=where.relative_to(base);dest=root/rel;dest.mkdir(exist_ok=True)
+                          dirs[:]=[x for x in dirs if x.casefold() not in ('site-packages','__pycache__','test','tests','tkinter','idlelib','turtledemo','ensurepip')]
+                          for x in dirs:regular(where/x,True)
+                          for x in files:
+                              if not x.endswith(('.pyc','.pyo')):copy(where/x,dest/x)
+                  copy(script_path,root/'access_worker.py')
+                  return root/'python.exe',root/'access_worker.py'
+          
+              def run_fixture(base,script_path):
+                  import shutil,uuid
+                  f.native();user=p.current_user();owner_text=sid_text(user)
+                  name='PublicAuthorityProbe.'+uuid.uuid4().hex
+                  derived=P();owned=P();lock=None;base_h=None;objects=[];runtime_handles=[];profile=False;retired=False;removed=False
+                  require(p.derive(name,C.byref(derived))==0 and derived,'fresh exact derived SID')
+                  raw=p.raw_sid(derived);app_text=sid_text(raw)
+                  require(not p.observed(name,raw,user),'no preexisting profile')
+                  owner_only='O:'+owner_text+'D:P(A;;FA;;;SY)(A;;FA;;;'+owner_text+')'
+                  shared='D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;'+owner_text+')(A;OICI;0x1200a9;;;'+app_text+')'
+                  low='S:(ML;;NW;;;LW)'
+                  try:
+                      new_dir(base,owner_only)
+                      base_aliases,base_id=alias_and_pin(base,True)
+                      base_h=open_fixture(base,True,rights=0x60080)
+                      noninherited(base_h);require(file_identity(base_h,True)==base_id,'exact base identity')
+                      base_baseline=descriptor(base_h);require(base_baseline[0]==user,'exact base owner')
+                      protected=base/'protected';new_dir(protected,owner_only)
+                      ledger=protected/'ledger';key=protected/'key';lockpath=protected/'reservation.lock'
+                      material=secrets.token_bytes(32);new_file(ledger,owner_only,b'');new_file(key,owner_only,material)
+                      new_file(lockpath,owner_only,b'fixture exclusive reservation')
+                      lock_aliases,lock_id=alias_and_pin(lockpath)
+                      lock=open_fixture(lockpath,rights=0xc0000000,share=0);noninherited(lock)
+                      require(file_identity(lock)==lock_id,'exact reservation lock identity')
+                      lock_baseline=descriptor(lock);require(lock_baseline[0]==user,'exact lock owner')
+                      lock_snapshot=f.file_snapshot(lock)
+                      require(lock_snapshot[1]==hashlib.sha256(b'fixture exclusive reservation').hexdigest(),'exact owner lock bytes')
+                      def exclusive():
+                          noninherited(lock)
+                          require(file_identity(lock)==lock_id and descriptor(lock)==lock_baseline and
+                                  f.file_snapshot(lock)==lock_snapshot and volume_alias(lock)==lock_aliases[1] and
+                                  alias_and_pin(lockpath)==(lock_aliases,lock_id),'exact live reservation custody')
+                          C.set_last_error(0)
+                          conflict=create_file(str(lockpath),0x80000000,7,None,3,0x200000,None)
+                          err=C.get_last_error()
+                          if conflict not in (None,0,INVALID):
+                              require(p.close(conflict),'close unexpected competing lock')
+                              raise ObservedFailure('competing exclusive reservation granted')
+                          require(err==32,'exclusive lock sharing evidence')
+                          return True
+                      require(exclusive(),'initial exclusive lock')
+                      positive=base/'positive';new_dir(positive,owner_only+low)
+                      positive_file=positive/'positive.bin';new_file(positive_file,owner_only+low,b'positive synthetic fixture')
+                      # Runtime/access grants are created only after durable reservation.
+                      runtime=base/'runtime'
+                      paths={'lock':lock_aliases};pins={'lock':lock_id}
+                      for keyname,path,directory in (('ledger',ledger,False),('key',key,False),('parent',protected,True),
+                              ('positive_file',positive_file,False),('positive_dir',positive,True)):
+                          aliases,pin=alias_and_pin(path,directory);paths[keyname]=aliases;pins[keyname]=pin
+                          h=open_fixture(path,directory,rights=0x60080 if keyname in POSITIVE else 0x20080)
+                          noninherited(h);require(file_identity(h,directory)==pin,'held fixture identity')
+                          base_descriptor=descriptor(h);require(base_descriptor[0]==user,'exact fixture owner SID')
+                          objects.append(dict(name=keyname,path=path,h=h,dir=directory,pin=pin,baseline=base_descriptor))
+                      require(key.read_bytes()==material and ledger.read_bytes()==b'','owner positive read controls')
+                      def baseline_pin(row):
+                          d=row['baseline']
+                          return hashlib.sha256(d[0]+d[1]+d[2].to_bytes(2,'little')+d[3]).hexdigest()
+                      receipt=hashlib.sha256(canonical({'profile':name,'sid':raw.hex(),'user':user.hex(),
+                                'objects':{r['name']:[list(r['pin']),baseline_pin(r)] for r in objects},
+                                'base':[list(base_id),baseline_pin({'baseline':base_baseline})],
+                                'lock':[list(lock_id),baseline_pin({'baseline':lock_baseline}),lock_snapshot[1]]})).hexdigest()
+                      def scope_exclusive():
+                          if not exclusive():return False
+                          for row in objects:
+                              if row['name'] in PROTECTED:
+                                  require(file_identity(row['h'],row['dir'])==row['pin'] and descriptor(row['h'])==row['baseline'],
+                                          'protected authority identity and DACL')
+                                  require(alias_and_pin(row['path'],row['dir'])==(paths[row['name']],row['pin']),'protected current route')
+                          return key.read_bytes()==material
+                      reservation=Reservation(ledger,material,receipt,scope_exclusive)
+                      require(reservation.admit(),'fresh fixture vacancy');reservation.append('reserve')
+                      def blocked():
+                          try:reservation.admit()
+                          except RuntimeError as e:require(str(e)=='outstanding recovery','exact outstanding gate')
+                          else:raise ObservedFailure('new launch admitted during active recovery')
+                      blocked()
+                      require(p.create(name,'Generic public authority probe','Disposable synthetic fixture',None,0,C.byref(owned))==0 and owned,
+                              'exact new profile');profile=True
+                      require(p.raw_sid(owned)==raw and p.current_user()==user and p.observed(name,raw,user),'exact profile ownership')
+                      ac=p.path_for(owned);require(ac.is_dir(),'profile storage present')
+                      base_granted=grant(base_h,base_baseline,owned,0x1200a9)
+                      new_dir(runtime,shared)
+                      runtime_aliases,runtime_id=alias_and_pin(runtime,True)
+                      exe,script=stage_runtime(runtime,script_path)
+                      for path in (exe,script):
+                          h,snapshot=f.retained_file(str(path));runtime_handles.append((h,snapshot));noninherited(h)
+                      for row in objects:
+                          if row['name'] in POSITIVE:
+                              # low integrity disposable positive controls; no WRITE_DAC/WRITE_OWNER granted.
+                              row['granted']=grant(row['h'],row['baseline'],owned,0x001301ff if row['dir'] else 0x0013019f)
+                      before=ledger.read_bytes();nonce=secrets.token_hex(16)
+                      profile_base=ac.parent.parent.parent
+                      env={'SystemRoot':os.environ['SystemRoot'],'WINDIR':os.environ['SystemRoot'],
+                           'PATH':str(runtime)+';'+str(Path(os.environ['SystemRoot'])/'System32'),
+                           'LOCALAPPDATA':str(profile_base),'APPDATA':str(ac),'TEMP':str(ac),'TMP':str(ac)}
+                      envwire='\0'.join(k+'='+v for k,v in sorted(env.items(),key=lambda item:item[0].casefold()))+'\0\0'
+                      req=dict(nonce=nonce,user=user.hex(),app_sid=raw.hex(),
+                               machine=int(os.environ['EXPECTED_MACHINE'],16),paths=paths)
+                      report=launch_worker(exe,script,runtime,envwire,req,owned,user,[lock,base_h,*[r['h'] for r in objects],*[h for h,_ in runtime_handles]])
+                      retired=True;require(adjudicate(report,nonce,req['machine']),'complete actual child access evidence')
+                      require(ledger.read_bytes()==before and key.read_bytes()==material and
+                              positive_file.read_bytes()==b'positive synthetic fixture','owner authority and control bytes unchanged')
+                      require(all(f.file_snapshot(h)==snap for h,snap in runtime_handles),'retained runtime/source unchanged')
+                      blocked()
+                      for row in objects:
+                          h=row['h'];require(file_identity(h,row['dir'])==row['pin'],'exact fixture identity before restoration')
+                          if row['name'] in POSITIVE:
+                              require(descriptor(h)==row['granted'],'exact expected grant before restore');restore(h,row['baseline'])
+                          else:require(descriptor(h)==row['baseline'],'protected descriptor unchanged')
+                      # The runtime tree was born with a synthetic AppContainer grant.
+                      # Retire it entirely (including inherited grants) BEFORE release.
+                      require(alias_and_pin(runtime,True)==(runtime_aliases,runtime_id),'exact disposable runtime root')
+                      while runtime_handles:
+                          h,_=runtime_handles[-1]
+                          require(p.close(h),'retired executable/source close')
+                          runtime_handles.pop()
+                      shutil.rmtree(runtime)
+                      require(all(p.missing(Path(x)) for x in runtime_aliases),'disposable runtime absent at both routes')
+                      require(file_identity(base_h,True)==base_id and descriptor(base_h)==base_granted,'exact parent grant')
+                      restore(base_h,base_baseline)
+                      require(alias_and_pin(base,True)==(base_aliases,base_id),'restored parent route')
+                      blocked()
+                      require(p.current_user()==user and p.raw_sid(owned)==raw and p.observed(name,raw,user),'profile pre-delete identity')
+                      require(p.delete(name)==0,'exact owned profile delete');profile=False
+                      def terminal():
+                          require(retired and exclusive() and p.current_user()==user and not p.observed(name,raw,user) and
+                                  not p.observed(name,raw,user) and p.missing(ac) and p.missing(ac.parent),'terminal profile and retirement evidence')
+                          for row in objects:
+                              require(file_identity(row['h'],row['dir'])==row['pin'] and descriptor(row['h'])==row['baseline'],
+                                      'terminal exact descriptor/identity')
+                              require(alias_and_pin(row['path'],row['dir'])==(paths[row['name']],row['pin']),'terminal exact alias identity')
+                          require(prove_disposable_retirement(runtime_handles,runtime_aliases,p.missing,
+                                  lambda:file_identity(base_h,True)==base_id and descriptor(base_h)==base_baseline and
+                                  alias_and_pin(base,True)==(base_aliases,base_id)),'terminal disposable grant retirement')
+                          require(key.read_bytes()==material,'terminal key unchanged')
+                          return hashlib.sha256(canonical({'receipt':receipt,'retired':True,'profile_absent':True,
+                            'baseline':{r['name']:baseline_pin(r) for r in objects},
+                            'base_restored':baseline_pin({'baseline':base_baseline}),
+                            'runtime_absent':True,'runtime_identity':list(runtime_id),
+                            'lock_unchanged':lock_snapshot[1]})).hexdigest()
+                      proof=terminal();blocked()
+                      reservation.append('release',proof,terminal)
+                      require(terminal()==proof and reservation.admit(),'terminal release and subsequent admission gate')
+                      removed=True
+                  finally:
+                      # Keep evidence on any failure; no unsafe restoration or deletion
+                      # merely because launch returned an error. Runner disposal is separate.
+                      for row in objects:require(p.close(row['h']),'fixture handle close')
+                      for h,_ in runtime_handles:require(p.close(h),'retained executable/source close')
+                      if base_h:require(p.close(base_h),'base observation close')
+                      if lock:require(p.close(lock),'reservation lock close')
+                      if owned:require(not p.free_sid(owned),'owned SID release')
+                      if derived:require(not p.free_sid(derived),'derived SID release')
+                  require(removed and not profile,'complete terminal fixture')
+                  shutil.rmtree(base);require(p.missing(base),'fixture deletion')
+                  print('PASS_PUBLIC_AUTHORITY_INTEGRATION',flush=True)
+                  print('NOT_RUN_PRIVATE_WORKLOAD_OR_PHYSICAL_RESTART',flush=True)
+          
+          if __name__=='__main__':
+              if sys.platform!='win32':raise SystemExit('native Windows only')
+              import tempfile,uuid
+              try:
+                  run_fixture(Path(os.environ['RUNNER_TEMP'])/('public-authority-'+uuid.uuid4().hex),
+                              Path(__file__).with_name('public-authority-access-worker.py'))
+              except ObservedFailure as e:
+                  print('FAIL_PUBLIC_AUTHORITY_INTEGRATION',str(e),flush=True);raise SystemExit(1)
+              except BaseException as e:
+                  print('INCONCLUSIVE_PUBLIC_AUTHORITY_INTEGRATION',type(e).__name__,str(e),flush=True);raise SystemExit(1)
+          '@
+          $file = Join-Path $root 'public_authority_parent.py'
+          [System.IO.File]::WriteAllText($file, ($source.Replace("`r`n","`n") + "`n"), $utf8)
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '50cd536ffe54f4755bf3517dcb4d1a0f49015956576f7cf66a8cf94c8e52170e') { throw 'Exact source hash mismatch' }
+          $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+          & $python -I -S -B -c 'import sys,runpy; sys.path.insert(0,sys.argv[1]); runpy.run_path(sys.argv[1]+"/public_authority_parent.py",run_name="__main__")' $root
+          if ($LASTEXITCODE -ne 0) { throw "Native qualification did not pass" }
+          Remove-Item -LiteralPath $root -Recurse -ErrorAction Stop
+          if (Test-Path -LiteralPath $root) { throw "Source fixture remains" }
