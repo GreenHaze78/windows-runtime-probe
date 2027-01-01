@@ -1,0 +1,351 @@
+name: Public foreground retained custody
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: public-windows-runtime-qualification
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: windows-2025
+            machine: '0x8664'
+          - runner: windows-11-arm
+            machine: '0xaa64'
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+      EXPECTED_SOURCE_SHA256: 'df280dc2c6f1636768f98071032980df883489e71d455aa4b154f227c42c74d6'
+    steps:
+      - name: Verify retained foreground custody
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = @'
+          # Generic synthetic foreground custody fixture. No application, model, or private data.
+          import ctypes as C
+          import hashlib, json, os, secrets, subprocess, sys, time
+          
+          P=C.c_void_p; D=C.c_uint32; B=C.c_int32; S=C.c_size_t; W=C.c_wchar_p
+          if sys.platform == 'win32':
+              k=C.WinDLL('kernel32.dll',winmode=0x800,use_last_error=True)
+              kb=C.WinDLL('Kernelbase.dll',winmode=0x800,use_last_error=True)
+              adv=C.WinDLL('advapi32.dll',winmode=0x800,use_last_error=True)
+          def bind(name,result,*args,lib=None):
+              if sys.platform != 'win32':return None
+              f=getattr(k if lib is None else lib,name); f.restype=result; f.argtypes=args; return f
+          def require(value,label):
+              if not value: raise RuntimeError(label)
+              return value
+          class SA(C.Structure):
+              _fields_=[('length',D),('descriptor',P),('inherit',B)]
+          class SI(C.Structure):
+              _fields_=[('cb',D),('reserved',W),('desktop',W),('title',W),
+                        *[(n,D) for n in ('x','y','xsize','ysize','xcount','ycount','fill','flags')],
+                        ('show',C.c_ushort),('reserved2len',C.c_ushort),('reserved2',P),
+                        ('stdin',P),('stdout',P),('stderr',P)]
+          class SX(C.Structure):
+              _fields_=[('si',SI),('attrs',P)]
+          class PI(C.Structure):
+              _fields_=[('process',P),('thread',P),('pid',D),('tid',D)]
+          class Basic(C.Structure):
+              _fields_=[('process_time',C.c_int64),('job_time',C.c_int64),('flags',D),
+                        ('min_ws',S),('max_ws',S),('active_limit',D),('affinity',S),('priority',D),('scheduling',D)]
+          class Extended(C.Structure):
+              _fields_=[('basic',Basic),('io',C.c_uint64*6),
+                        ('process_memory',S),('job_memory',S),('peak_process',S),('peak_job',S)]
+          class Pids(C.Structure):
+              _fields_=[('assigned',D),('count',D),('pids',S*4)]
+          current=bind('GetCurrentProcess',P)
+          getpid=bind('GetProcessId',D,P)
+          get_times=bind('GetProcessTimes',B,P,*([C.POINTER(C.c_uint64)]*4))
+          def birth(h):
+              values=[C.c_uint64() for _ in range(4)]
+              require(get_times(h,*(C.byref(v) for v in values)),'process creation timestamp')
+              return values[0].value
+          machine=bind('IsWow64Process2',B,P,C.POINTER(C.c_ushort),C.POINTER(C.c_ushort))
+          close=bind('CloseHandle',B,P)
+          create_job=bind('CreateJobObjectW',P,P,W)
+          set_job=bind('SetInformationJobObject',B,P,D,P,D)
+          query=bind('QueryInformationJobObject',B,P,D,P,D,C.POINTER(D))
+          in_job=bind('IsProcessInJob',B,P,P,C.POINTER(B))
+          info=bind('GetHandleInformation',B,P,C.POINTER(D))
+          set_info=bind('SetHandleInformation',B,P,D,D)
+          pipe=bind('CreatePipe',B,C.POINTER(P),C.POINTER(P),C.POINTER(SA),D)
+          init=bind('InitializeProcThreadAttributeList',B,P,D,D,C.POINTER(S))
+          update=bind('UpdateProcThreadAttribute',B,P,D,S,P,S,P,P)
+          delete=bind('DeleteProcThreadAttributeList',None,P)
+          create=bind('CreateProcessW',B,W,P,P,P,B,D,P,W,P,C.POINTER(PI))
+          resume=bind('ResumeThread',D,P)
+          wait=bind('WaitForSingleObject',D,P,D)
+          open_process=bind('OpenProcess',P,D,B,D)
+          terminate=bind('TerminateProcess',B,P,D)
+          FLAGS=0x2000|0x8|0x200   # kill-on-close, active process, job commit
+          MEM=512*1024**2
+          def native():
+              a=C.c_ushort(); b=C.c_ushort()
+              require(machine(current(),C.byref(a),C.byref(b)),'machine query')
+              require(a.value==0 and b.value==int(os.environ['EXPECTED_MACHINE'],16),'native architecture')
+          def membership(process,job):
+              yes=B()
+              require(in_job(process,job,C.byref(yes)) and yes.value,'job membership')
+          def limits(job,active=2):
+              x=Extended(); n=D()
+              require(query(job,9,C.byref(x),C.sizeof(x),C.byref(n)),'job limits query')
+              require(x.basic.flags==FLAGS and x.basic.active_limit==active and x.job_memory==MEM,'job limits')
+          def census(job,pids):
+              x=Pids(); n=D()
+              require(query(job,3,C.byref(x),C.sizeof(x),C.byref(n)),'job census query')
+              require(x.assigned==x.count==len(pids) and set(x.pids[:x.count])==set(pids),'job census')
+          # New scope: compare two independently acquired process references in one
+          # table, query both primary users, retain synthetic source and executable
+          # file bytes, and correlate a fresh request on the explicit stdio handles.
+          # This cannot prove arbitrary hostile execution or post-restart history.
+          compare=bind('CompareObjectHandles',B,P,P,lib=kb if sys.platform=='win32' else None)
+          open_token=bind('OpenProcessToken',B,P,D,C.POINTER(P),lib=adv if sys.platform=='win32' else None)
+          token_info=bind('GetTokenInformation',B,P,D,P,D,C.POINTER(D),lib=adv if sys.platform=='win32' else None)
+          valid_sid=bind('IsValidSid',B,P,lib=adv if sys.platform=='win32' else None)
+          sid_length=bind('GetLengthSid',D,P,lib=adv if sys.platform=='win32' else None)
+          image=bind('QueryFullProcessImageNameW',B,P,D,W,C.POINTER(D))
+          open_file=bind('CreateFileW',P,W,D,D,P,D,D,P)
+          read_file=bind('ReadFile',B,P,P,D,C.POINTER(D),P)
+          write_file=bind('WriteFile',B,P,P,D,C.POINTER(D),P)
+          peek=bind('PeekNamedPipe',B,P,P,D,C.POINTER(D),C.POINTER(D),C.POINTER(D))
+          seek=bind('SetFilePointerEx',B,P,C.c_int64,C.POINTER(C.c_int64),D)
+          class FileInfo(C.Structure):
+              _fields_=[('attrs',D),('created',D*2),('accessed',D*2),('modified',D*2),
+                        ('volume',D),('sizehi',D),('sizelo',D),('links',D),('indexhi',D),('indexlo',D)]
+          file_info=bind('GetFileInformationByHandle',B,P,C.POINTER(FileInfo))
+          file_type=bind('GetFileType',D,P)
+          get_std=bind('GetStdHandle',P,D)
+          get_exit=bind('GetExitCodeProcess',B,P,C.POINTER(D))
+          class User(C.Structure):
+              _fields_=[('sid',P),('attrs',D)]
+          INVALID=P(-1).value
+          class ObservedFailure(RuntimeError):pass
+          ERROR_NOT_SAME_OBJECT=1656
+          def require_distinct_object(first,second):
+              # Clear ctypes' saved Win32 last error before the actual comparison;
+              # capture it immediately. A false return with any other error is
+              # uncertain, never successful negative evidence.
+              C.set_last_error(0)
+              result=compare(first,second)
+              status=C.get_last_error()
+              if result!=0:raise ObservedFailure('different exact current process accepted as same object')
+              require(status==ERROR_NOT_SAME_OBJECT,'distinct kernel object status unconfirmed: '+str(status))
+          def observed(value,label):
+              if not value:raise ObservedFailure(label)
+          def ref(h):
+              return {'pid':int(getpid(h)),'birth':birth(h)}
+          def live(h,r):
+              require(wait(h,0)==258 and ref(h)==r,'exact live process identity')
+          def parse_sid(buf,used):
+              require(type(used) is int and C.sizeof(User)+8<=used<=C.sizeof(buf),'TokenUser extent')
+              start=C.addressof(buf);ptr=P.from_buffer(buf).value
+              require(ptr is not None and start+C.sizeof(User)<=ptr<=start+used-8,'SID pointer bounds')
+              head=C.string_at(ptr,8);n=8+head[1]*4
+              require(head[0]==1 and 8<=n<=68 and ptr+n<=start+used,'SID shape and extent')
+              return ptr,C.string_at(ptr,n)
+          def owner_sid(h):
+              token=P();ok=False
+              try:
+                  require(open_token(h,8,C.byref(token)) and token.value not in (None,0,INVALID,h),'exact TOKEN_QUERY')
+                  ok=True;size=D()
+                  require(not token_info(token,1,None,0,C.byref(size)) and C.get_last_error()==122 and
+                          C.sizeof(User)+8<=size.value<=4096,'TokenUser sizing')
+                  cap=size.value;b=C.create_string_buffer(cap)
+                  require(token_info(token,1,b,cap,C.byref(size)),'TokenUser read')
+                  ptr,raw=parse_sid(b,size.value)
+                  require(valid_sid(ptr) and sid_length(ptr)==len(raw),'TokenUser validation')
+                  return raw
+              finally:
+                  if token.value:require(ok and close(token),'exact token retirement')
+          def retained_file(path):
+              # Only preexisting synthetic script or runner interpreter; READ only.
+              h=open_file(path,0x80000000,1,None,3,0x200000,None)
+              require(h not in (None,0,INVALID),'retained ordinary file open')
+              try:return h,file_snapshot(h)
+              except BaseException:
+                  require(close(h),'close failed file observation');raise
+          def file_snapshot(h):
+              def metadata():
+                  value=FileInfo()
+                  require(file_type(h)==1 and file_info(h,C.byref(value)) and not value.attrs&(0x10|0x400),'retained ordinary file')
+                  return (value.volume,value.indexhi,value.indexlo,value.sizehi<<32|value.sizelo,tuple(value.modified))
+              before=metadata();require(0<before[3]<=128*1024**2,'bounded fixture file extent')
+              pos=C.c_int64();require(seek(h,0,C.byref(pos),0) and pos.value==0,'retained file rewind')
+              result=hashlib.sha256();left=before[3]
+              while left:
+                  n=min(left,65536);b=C.create_string_buffer(n);got=D()
+                  require(read_file(h,b,n,C.byref(got),None) and 0<got.value<=n,'retained file read')
+                  result.update(b.raw[:got.value]);left-=got.value
+              b=C.create_string_buffer(1);got=D()
+              require(read_file(h,b,1,C.byref(got),None) and got.value==0 and metadata()==before,'retained exact extent')
+              return before,result.hexdigest()
+          def deny_writer(path):
+              h=open_file(path,0x40000000,7,None,3,0x200000,None)
+              if h not in (None,0,INVALID):
+                  require(close(h),'close unexpected competing writer')
+                  raise ObservedFailure('retained source allowed competing writer')
+              require(C.get_last_error()==32,'competing writer sharing denial not established')
+          def query_image(h):
+              text=C.create_unicode_buffer(32768);n=D(len(text))
+              require(image(h,0,text,C.byref(n)) and 0<n.value<len(text) and n.value==len(text.value),'exact process image')
+              return os.path.normcase(os.path.normpath(text.value))
+          def consume(handle):
+              # Reuse previously qualified Peek-before-Read pattern. Never wait on
+              # a blocking pipe read without observed available bytes.
+              data=bytearray();deadline=time.monotonic()+20
+              while time.monotonic()<deadline:
+                  avail=D()
+                  require(peek(handle,None,0,None,C.byref(avail),None),'exact response pipe unavailable')
+                  if avail.value:
+                      require(len(data)+avail.value<=4096,'bounded fixture response')
+                      b=C.create_string_buffer(avail.value);got=D()
+                      require(read_file(handle,b,avail.value,C.byref(got),None) and 0<got.value<=avail.value,'exact response read')
+                      data.extend(b.raw[:got.value])
+                      if b'\n' in data:
+                          require(data.count(b'\n')==1 and data.endswith(b'\n'),'exact single fixture reply')
+                          return json.loads(data)
+                  else:time.sleep(.025)
+              raise RuntimeError('bounded fixture reply unavailable')
+          def response_ok(r,nonce,identity,source_pin,source_id,exe_pin,exe_id):
+              return (type(r) is dict and set(r)=={'nonce','process','source_sha256','source_id','exe_sha256','exe_id'} and
+                      r['nonce']==nonce and type(r['process']) is dict and
+                      set(r['process'])=={'pid','birth'} and all(type(x) is int and x>0 for x in r['process'].values()) and
+                      r['process']==identity and r['source_sha256']==source_pin and
+                      type(r['source_id']) is list and all(type(x) is int for x in r['source_id']) and r['source_id']==source_id and
+                      r['exe_sha256']==exe_pin and type(r['exe_id']) is list and all(type(x) is int for x in r['exe_id']) and r['exe_id']==exe_id)
+          def own_command(path):
+              require(os.path.normcase(os.path.normpath(os.path.abspath(sys.argv[0])))==
+                      os.path.normcase(os.path.normpath(path)),'fixture source path')
+          def child():
+              native()
+              for n in (0xfffffff6,0xfffffff5,0xfffffff4):
+                  require(file_type(get_std(n))==3,'exact inherited stdio pipe type')
+              q=sys.stdin.buffer.readline(4097)
+              require(0<len(q)<=4096 and q.endswith(b'\n'),'bounded challenge')
+              q=json.loads(q)
+              require(type(q) is dict and set(q)=={'nonce','source_sha256'} and
+                      type(q['nonce']) is str and len(q['nonce'])==32,'challenge fields')
+              path=os.path.abspath(__file__);own_command(path)
+              source=None;program=None
+              try:
+                  source,ss=retained_file(path);program,ps=retained_file(os.path.abspath(sys.executable))
+                  require(ss[1]==q['source_sha256'],'child observed pinned script bytes')
+                  answer={'nonce':q['nonce'],'process':ref(current()),'source_sha256':ss[1],
+                          'source_id':list(ss[0][:3]),'exe_sha256':ps[1],'exe_id':list(ps[0][:3])}
+                  sys.stdout.buffer.write((json.dumps(answer)+'\n').encode());sys.stdout.buffer.flush()
+              finally:
+                  if program:require(close(program),'child executable observation closed')
+                  if source:require(close(source),'child source observation closed')
+              # Remain alive independent of pipe EOF until exact fixture Job closure.
+              while True:time.sleep(60)
+          def fixture():
+              native();path=os.path.abspath(__file__);exe=os.path.abspath(sys.executable)
+              source=None;program=None;job=None;pi=PI();handles=[];attrs=None;second=None
+              try:
+                  source,source_snapshot=retained_file(path);program,program_snapshot=retained_file(exe)
+                  require(source_snapshot[1]==os.environ['EXPECTED_SOURCE_SHA256'],'expected script bytes')
+                  deny_writer(path)
+                  job=require(create_job(None,None),'unnamed fixture Job')
+                  flags=D();require(info(job,C.byref(flags)) and not flags.value&1,'noninherited Job')
+                  x=Extended();x.basic.flags=FLAGS;x.basic.active_limit=1;x.job_memory=MEM
+                  require(set_job(job,9,C.byref(x),C.sizeof(x)),'bounded fixture Job')
+                  sec=SA(C.sizeof(SA),None,1);parent=[];ends=[]
+                  for parent_read in (False,True,True):
+                      r=P();w=P();require(pipe(C.byref(r),C.byref(w),C.byref(sec),0),'fixture anonymous pipe')
+                      require(r.value and w.value and r.value!=w.value,'distinct pipe handles')
+                      handles.extend((r.value,w.value));p,c=(r.value,w.value) if parent_read else (w.value,r.value)
+                      require(set_info(p,1,0),'parent endpoint noninherited')
+                      for h,inherit in ((p,False),(c,True)):
+                          flags=D();require(info(h,C.byref(flags)) and bool(flags.value&1)==inherit,'explicit pipe handle list')
+                      parent.append(p);ends.append(c)
+                  require(len(set(handles+[job,source,program]))==9,'exact distinct local custody')
+                  size=S();init(None,2,0,C.byref(size));require(0<size.value<=65536,'attribute extent')
+                  buf=C.create_string_buffer(size.value);require(init(buf,2,0,C.byref(size)),'attribute list');attrs=buf
+                  hlist=(P*3)(*ends);jobs=(P*1)(job)
+                  require(update(attrs,0,0x20002,hlist,C.sizeof(hlist),None,None),'exact stdio inheritance')
+                  require(update(attrs,0,0x2000d,jobs,C.sizeof(jobs),None,None),'creation-time Job')
+                  sx=SX();sx.si.cb=C.sizeof(SX);sx.si.flags=0x100;sx.si.stdin,sx.si.stdout,sx.si.stderr=ends;sx.attrs=C.cast(attrs,P)
+                  cmd=C.create_unicode_buffer(subprocess.list2cmdline([exe,'-I','-S','-B',path,'child']))
+                  require(create(exe,cmd,None,None,1,0x80000|4,None,None,C.byref(sx),C.byref(pi)),'suspended synthetic child')
+                  require(pi.process and pi.thread and pi.pid and pi.tid and pi.process!=pi.thread and
+                          pi.process not in set(handles+[job,source,program]) and pi.thread not in set(handles+[job,source,program]),'complete distinct process identity')
+                  delete(attrs);attrs=None
+                  for h in ends:require(close(h),'close parent child-end copies');handles.remove(h)
+                  membership(pi.process,job);limits(job,1);census(job,{pi.pid})
+                  r=ref(pi.process);require(r['pid']==pi.pid and ref(current())['pid']!=r['pid'],'distinct creation/self PID')
+                  # New independent query-only reference in SAME local table, not
+                  # a raw number from child. Exact creation identity checked before comparison.
+                  second=require(open_process(0x100000|0x1000,0,r['pid']),'second independent query reference')
+                  require(second!=pi.process and second not in set(handles+[job,source,program,pi.thread]),'distinct query reference')
+                  expected_user=owner_sid(current())
+                  def proof():
+                      live(pi.process,r);live(second,r)
+                      require(compare(pi.process,second)!=0,'same underlying retained object not demonstrated')
+                      require_distinct_object(pi.process,current())
+                      observed(owner_sid(pi.process)==expected_user and owner_sid(second)==expected_user,'retained primary user mismatch')
+                      observed(query_image(pi.process)==os.path.normcase(os.path.normpath(exe)),'retained interpreter image path differs')
+                      a=C.c_ushort();b=C.c_ushort()
+                      require(machine(pi.process,C.byref(a),C.byref(b)) and a.value==0 and b.value==int(os.environ['EXPECTED_MACHINE'],16),'child native architecture')
+                      require(file_snapshot(source)==source_snapshot and file_snapshot(program)==program_snapshot,'retained source/image file custody')
+                      live(pi.process,r);live(second,r);require(compare(pi.process,second)!=0,'same object remains current')
+                  proof();require(resume(pi.thread)==1,'resume exact synthetic child once')
+                  nonce=secrets.token_hex(16);p=(json.dumps({'nonce':nonce,'source_sha256':source_snapshot[1]})+'\n').encode()
+                  n=D();require(len(p)<512 and write_file(parent[0],C.create_string_buffer(p),len(p),C.byref(n),None) and n.value==len(p),'exact bounded inherited challenge')
+                  got=consume(parent[1]);proof()
+                  pins=(source_snapshot[1],list(source_snapshot[0][:3]),program_snapshot[1],list(program_snapshot[0][:3]))
+                  observed(response_ok(got,nonce,r,*pins),'exact process/source/exe/nonce acknowledgment differs')
+                  observed(not response_ok(got,'0'*32 if nonce!='0'*32 else '1'*32,r,*pins) and
+                           not response_ok(got,nonce,{**r,'birth':r['birth']+1},*pins) and
+                           not response_ok(got,nonce,r,pins[0],[pins[1][0]+1,*pins[1][1:]],pins[2],pins[3]),
+                           'stale/foreign reply negative controls accepted')
+                  deny_writer(path);proof()
+              finally:
+                  if attrs is not None:delete(attrs)
+                  if job:require(close(job),'close sole fixture Job')
+                  if pi.process:
+                      require(wait(pi.process,10000)==0,'exact synthetic child retired')
+                  if second:
+                      require(wait(second,10000)==0,'second exact reference retired')
+                      require(close(second),'close second reference')
+                  if pi.process:require(close(pi.process),'close child process')
+                  if pi.thread:require(close(pi.thread),'close child thread')
+                  for h in handles:require(close(h),'close remaining fixture pipe')
+                  if program:require(close(program),'close retained executable')
+                  if source:require(close(source),'close retained source')
+              print(json.dumps({'native_machine':os.environ['EXPECTED_MACHINE'],'same_object':True,'different_object':False,
+                                'primary_user_matches':True,'source_and_exe_retained':True,'source_write_denied':True,
+                                'bound_challenge':True,'stale_reply_refused':True,'fixture_retired':True}),flush=True)
+              print('PASS_PUBLIC_FOREGROUND_CUSTODY',flush=True)
+              print('NOT_RUN_PRIVATE_CONTAINMENT_OR_RESTART_OR_RECOVERY',flush=True)
+          if __name__=='__main__':
+              require(sys.platform=='win32','native Windows required')
+              if sys.argv[1:]==['child']:child()
+              elif not sys.argv[1:]:
+                  try:fixture()
+                  except ObservedFailure as failure:
+                      print('FAIL_PUBLIC_FOREGROUND_CUSTODY',str(failure),flush=True);raise SystemExit(1) from None
+                  except BaseException as failure:
+                      print('INCONCLUSIVE_PUBLIC_FOREGROUND_CUSTODY',type(failure).__name__,str(failure),flush=True);raise SystemExit(1) from None
+              else:raise RuntimeError('unexpected arguments')
+          '@
+          $script = $script -replace "`r`n", "`n"
+          $fixture = Join-Path $env:RUNNER_TEMP ('foreground-custody-' + [guid]::NewGuid().ToString('N') + '.py')
+          try {
+            [IO.File]::WriteAllText($fixture, $script, [Text.UTF8Encoding]::new($false))
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $fixture).Hash.ToLowerInvariant() -ne $env:EXPECTED_SOURCE_SHA256) { throw 'Exact source pin differs' }
+            & python -I -S -B $fixture
+            if ($LASTEXITCODE -ne 0) { throw "Fixture failed: $LASTEXITCODE" }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -ErrorAction Stop }
+          }
+          if (Test-Path -LiteralPath $fixture) { throw 'Fixture removal unconfirmed' }
+          Write-Output 'PASS_PUBLIC_FOREGROUND_CUSTODY_FIXTURE_REMOVAL'
